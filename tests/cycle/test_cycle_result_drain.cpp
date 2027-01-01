@@ -11,11 +11,15 @@
 
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
 #include <cstdint>
 #include <algorithm>
+#include <fstream>
 #include <iostream>
+#include <map>
+#include <span>
 #include <utility>
 #include <sstream>
 #include <string>
@@ -48,9 +52,11 @@ struct Outcome {
     std::size_t high_water = 0, depth = 0;
 };
 
-Outcome measure(const Case& c, const DeviceSpecification& d) {
+// `preload`: every input tile in L3 at 0 (#1057), so the operands come at the L2's fill rate, not DRAM's.
+Outcome measure(const Case& c, const DeviceSpecification& d, bool preload = false) {
     dist::gen::DistributedGemm g{c.m, c.n, c.k, 64};
     g.tile_k = c.tile_k;
+    g.preload = preload;
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
     Outcome o;
     o.why = receiver_refusal(p, d);
@@ -92,7 +98,7 @@ TEST_CASE("result drain: kpu_dmm_1x1's Combiner, measured past the pre-run refus
             all.emplace_back(c, measure(c, d));
             std::cout << line(c, all.back().second) << "\n";
         }
-    std::size_t over_refused = 0;
+    std::size_t over_refused = 0, dram_fed = 0;
     const std::pair<Case, Outcome>* first_fault = nullptr;
     for (const auto& e : all) {
         const Case& c = e.first;
@@ -104,26 +110,37 @@ TEST_CASE("result drain: kpu_dmm_1x1's Combiner, measured past the pre-run refus
             CHECK(o.ran);
             CHECK(o.high_water <= o.depth);
         } else {
-            // Refused: the machine faults on a FIFO, or it runs. The refusal may refuse a program that would run;
-            // those are counted.
+            // Refused: the machine faults on a FIFO, or it runs. The refusal bounds the fires by the L2's fill rate,
+            // not DRAM's, so a refused program can run because DRAM feeds it slower than the L2 fills: preloaded, its
+            // operands come at the fill rate, and it must fault. One that runs both ways is refused for nothing.
             CHECK((o.faulted || o.ran));
-            if (o.ran) ++over_refused;
+            if (o.ran) {
+                const Outcome pre = measure(c, d, true);
+                CAPTURE(line(c, pre));
+                CHECK(pre.refused);
+                if (pre.faulted) ++dram_fed;
+                else ++over_refused;
+            }
             CHECK((o.high_water > o.depth || o.ran));
         }
         CHECK_FALSE((o.faulted && !o.refused));   // nothing that faults is accepted
         if (o.faulted && !first_fault) first_fault = &e;
     }
-    std::cout << over_refused << " refused case(s) would have run\n";
-    CHECK(over_refused == 0);   // on this deck, the refusal is exact for these cases
-    // The first sequence that faults: 64 x 128 x 128, K's tile 64, column 0's north FIFO at cycle 898. It was #1018's
+    std::cout << over_refused << " refused case(s) would have run, " << dram_fed << " only for want of DRAM bandwidth\n";
+    CHECK(over_refused == 0);   // on this deck, the refusal is exact for these cases, fed at the L2's fill rate
+    // 64 x 128 x 128, K's tile 128: its two first calls can end 128 clocks apart with each mover filling a row a clock
+    // (block_mover.hpp, mover_crossing_entries), less than the 256 a result tile takes to drain. DRAM feeds its B tiles
+    // slower, and it runs; preloaded, column 0's north FIFO overflows.
+    CHECK(dram_fed == 1);
+    // The first sequence that faults: 64 x 128 x 128, K's tile 64, column 0's north FIFO at cycle 838. It was #1018's
     // 128 cubed at 1450 until the BlockMover's second tile buffer fed the array sooner: its two C tiles' first calls end
     // 160 clocks apart, an even gap past the drain rule's window, both in phase 0. The refusal's same-phase replay
-    // refuses it (combiner.hpp).
+    // refuses it (combiner.hpp). It was 898 until each mover's crossing carried a row a clock.
     REQUIRE(first_fault != nullptr);
     CHECK(first_fault->first.m == 64);
     CHECK(first_fault->first.n == 128);
     CHECK(first_fault->first.tile_k == 64);
-    CHECK(first_fault->second.clocks == 898);
+    CHECK(first_fault->second.clocks == 838);
     CHECK_THAT(first_fault->second.failure, ContainsSubstring("column 0's north FIFO overflows its 64 results"));
 }
 
@@ -149,6 +166,70 @@ TEST_CASE("result drain: the refusal replays each reduction in the phase of the 
     const std::string why = receiver_refusal(p, d);
     CHECK_THAT(why, ContainsSubstring("column 0's phase-0 north FIFO"));
     CHECK_THAT(why, ContainsSubstring("with each tile in the phase of the one before it"));
+}
+
+TEST_CASE("result drain: the refusal replays the machine's own clocks, so a program that fills its FIFOs exactly is "
+          "accepted", "[cycle][dmm][drain]") {
+    // The aflow spec program: 4 x 4 int8 tiles on the 4 x 4 array, whose 4-byte L2 row makes a result row 4 L2 rows,
+    // so its north FIFOs (4 deep) fill to the last word. The replay is accepted only at the machine's clocks: each
+    // command's interval and first result in column 0's FIFO (Streamer::timing: its init lead, read spans, D + 4), a
+    // merge's partial read back through the L2 and its crossings, and the operands' tile-ready tokens, which reach the
+    // Streamer only at an L2 edge + 2 of its own. Without any of them it refuses this program, which runs.
+    std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/matmul_int8_8x8x16_t4.csp");
+    REQUIRE(in);
+    std::stringstream text;
+    text << in.rdbuf();
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text.str());
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe4.json");
+    CHECK(receiver_refusal(p, d).empty());
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7));
+    CHECK(r.ok);
+    REQUIRE(r.receivers.size() == 1);
+    CHECK(r.receivers[0].fifo_depth == 4);
+    CHECK(r.receivers[0].max_fill() == 4);   // full: a replay of the drain any slower than the machine's is unsound
+}
+
+TEST_CASE("result drain: Streamer::timing is the machine's: each tile's first result reaches column 0's FIFO at its "
+          "fire + first", "[cycle][dmm][drain]") {
+    // The replay puts tile m's row i in column 0's FIFO at E_m + 2i, E_m its fire + Streamer::timing's `first`. A
+    // `first` later than the machine's would let a merge staged behind the tiles before it fire too early in the replay
+    // relative to them; one sooner, too late. So it is the machine's, to the clock, for every tile of the spec program.
+    struct FirstWord : CombinerObserver {
+        std::map<std::uint32_t, Cycle> at;   // each command's row 0 in column 0
+        void on_word_in(Cycle now, std::uint32_t col, std::uint32_t, std::uint32_t command, std::uint32_t row, bool) override {
+            if (col == 0 && row == 0) at.emplace(command, now);
+        }
+        void on_row_written(Cycle, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) override {}
+        void on_fifos(Cycle, std::span<const std::uint16_t>) override {}
+        void on_east_in(Cycle, std::uint32_t, std::uint32_t, std::uint32_t) override {}
+        void on_east_written(Cycle, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) override {}
+    } first;
+    std::ifstream in(std::string(KPU_SOURCE_DIR) + "/tests/program/csp2/matmul_int8_8x8x16_t4.csp");
+    REQUIRE(in);
+    std::stringstream text;
+    text << in.rdbuf();
+    const dist::DistributedProgram p = dist::lang::parse_distributed(text.str());
+    const DeviceSpecification d = deck("kpu_dmm_1x1_pe4.json");
+    std::size_t checked = 0;
+    DistributedHooks h;
+    h.before = [&](DmmMachine& m) { m.node(0).combiner()->observe(&first); };
+    h.after = [&](DmmMachine& m, const DistributedPlan& plan, const std::vector<std::size_t>&) {
+        const Streamer& st = *m.node(0).streamer();
+        const StreamerProgram& cmds = plan.program.nodes[0].commands;
+        const std::vector<Streamer::Timing> tm = Streamer::timings(cmds, NodeConfig::from(d, 0).streamer_config());
+        REQUIRE(tm.size() == st.records().size());
+        for (std::size_t i = 0; i < cmds.size(); ++i) {
+            if (!cmds[i].result || !cmds[i].last) continue;
+            CAPTURE(i);
+            REQUIRE(first.at.count(std::uint32_t(i)) == 1);
+            CHECK(first.at.at(std::uint32_t(i)) == st.records()[i].accepted + Cycle(tm[i].first));
+            if (i > 0) CHECK(st.records()[i].accepted - st.records()[i - 1].accepted >= Cycle(tm[i - 1].interval));
+            ++checked;
+        }
+    };
+    const DistributedRun r = run_distributed(p, d, dist::distributed_inputs(p, 7), DmmOptions{}, 10'000'000'000, &h);
+    CHECK(r.ok);
+    CHECK(checked == 16);   // not vacuous: every tile of the program
 }
 
 TEST_CASE("result drain: a run reports every node's Combiner (#1025)", "[cycle][dmm][drain]") {

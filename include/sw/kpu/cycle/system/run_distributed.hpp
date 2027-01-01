@@ -1371,9 +1371,11 @@ inline std::string receiver_refusal(const DistributedPlan& plan, const program::
     for (std::size_t t = 0; t < plan.program.nodes.size(); ++t) {
         const StreamerProgram& cmds = plan.program.nodes[t].commands;
         if (std::string why = receiver_refusal(cmds); !why.empty()) return "node " + std::to_string(t) + "'s " + why;
-        const std::vector<std::int64_t> ready =
-            operand_ready(plan.program.nodes[t], NodeConfig::from(d, std::uint32_t(t)), o);
-        if (std::string why = receiver_drain_refusal(cmds, result_drain(d, std::uint32_t(t), o), ready); !why.empty())
+        NodeConfig c = NodeConfig::from(d, std::uint32_t(t));
+        c.mover_l2_link = mover_crossing_entries(o.kpu_ghz, o.l2_ghz);   // as the machine sizes it (dmm_machine.hpp)
+        const std::vector<std::int64_t> ready = operand_ready(plan.program.nodes[t], c, o);
+        const std::vector<Streamer::Timing> timing = Streamer::timings(cmds, c.streamer_config());   // the machine's intervals
+        if (std::string why = receiver_drain_refusal(cmds, result_drain(d, std::uint32_t(t), o), ready, timing); !why.empty())
             return "node " + std::to_string(t) + "'s " + why;
     }
     return {};

@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Each BlockMover's crossings into and out of the L2 are deep enough for their round trip, so a mover fills a
+  row a clock.**
+  - A beat is seen at the L2's second edge after its push, and its credit is back two array clocks after the pop:
+    10 array clocks at 1 GHz and 250 MHz. The crossings held 4 entries, so a mover filling alone wrote half a row a
+    clock. `mover_crossing_entries` sizes them from the clocks (10 at the defaults); the machine, the rate report
+    and the refusal's fire bound use it. A rig test measures 0.5, 0.84, 0.93 and 1.0 rows a clock at 4, 8, 9 and 10.
+  - The preloaded 2 x 2 128 x 128 x 1024 matmul at `--l2-buffers 2` barely moves: 4755 to 4679 cycles, still 128
+    clocks a tile. The L2's write ports, one row an array clock for the A and B fills together, were already
+    holding each fill to half a row. They are the next limit toward a full array.
+  - The rungs move from 496 to 491 clocks, k64 from 644 to 624, and l2acc from 1891 to 1896, as its fills now
+    meet the Combiner's rows. The M7 pass's window starts at 88, and the aflow spec record is re-recorded: 1094
+    clocks, not 1098.
+- **The result-drain refusal replays the machine's own clocks.** With the fills a row a clock, its fire bounds
+  got tight enough to show where the replay was faster than the machine, and it refused the aflow spec program,
+  which runs with its FIFOs exactly full.
+  - `Streamer::timing` is the one source of a command's interval (its init lead, read spans and init spacing, not
+    max(K, h, w)), its end, and the clock its first result row reaches the Combiner: an array tile's row 0 in
+    column 0's FIFO at its end + D + 4, a vector tile's at its lead + D + 2. `fire()` and the replay both use it.
+  - A command its operands gate fires as their tile-ready token arrives, at an L2 edge + 2. The replay rounds the
+    fill bound up to such a clock, so it no longer tries L2 edge phases that the fills cannot produce.
+  - Still sound: on `kpu_dmm_1x1`, every refused case faults when preloaded, or only runs because DRAM feeds
+    it slower (64 x 128 x 128 with K's tile 128, now refused). The random drain sweep runs at the rig Streamer's
+    own timings, and on the 4 x 4 deck 67 small programs with merges are all accepted and all run.
 - **The BlockMover's second tile buffer: it reads the next dense Move's tile from L3 while it writes L2.**
   - A column (transposed, B's) Move needs its whole tile in before its first row, and each Move's L3 request
     waited for the Move before it to end. Now, once the head's tile is in, the next Move asks L3 for its tile.

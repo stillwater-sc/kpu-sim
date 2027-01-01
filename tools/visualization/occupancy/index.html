@@ -1121,11 +1121,19 @@ globalThis.OccCore = (() => {
       return { kinds, banks, marks, marksJoined, instants, instantsJoined, oneSided: FO.oneSided, nodesOnly: FO.nodesOnly, at: FO.at, atB: FO.atB === undefined ? null : FO.atB, first: FO.first.size, differ: FO.differ };
     },
     view: () => ({ t0: view.t0, t1: view.t1 }), cursor: () => cursor,
-    // in the page's coordinates, for a click
+    // in the page's coordinates, for a click: a point the click picks this item at (pickAt's rule), where its lane's
+    // bars overlap (a command that fires before the last one's elements are out) the part no earlier bar covers, else
+    // its middle
     items: kind => {
       const r = cv.getBoundingClientRect();
+      const at = h => {
+        const mid = (h.x0 + h.x1) / 2, y = h.y + LANE_H / 2;
+        if (C.pickHit(hit, mid, y, LANE_H, PICK_SLOP) === h) return mid;
+        for (let x = Math.ceil(h.x0); x <= h.x1; ++x) if (C.pickHit(hit, x, y, LANE_H, PICK_SLOP) === h) return x;
+        return mid;
+      };
       return hit.filter(h => h.af && h.lane.kind === kind)
-        .map(h => ({ x: r.left + (h.x0 + h.x1) / 2, y: r.top + h.y + LANE_H / 2, from: h.af.from, node: h.lane.node,
+        .map(h => ({ x: r.left + at(h), y: r.top + h.y + LANE_H / 2, from: h.af.from, node: h.lane.node,
                      command: h.af.fire ? h.af.fire.command : null, access: h.af.access && h.af.access.index !== undefined
                        ? h.af.access.index : null }));
     },

@@ -105,6 +105,7 @@ public:
             NodeConfig c = NodeConfig::from(d, t);
             c.init_lead_adjust = o.init_lead_adjust;
             c.l2.bank_skew = o.l2_bank_skew;
+            c.mover_l2_link = mover_crossing_entries(o.kpu_ghz, o.l2_ghz);   // a row a clock at these clocks
             node_.push_back(std::make_unique<L3Node>(sim_, *kpu_, *l2_, c, p.nodes[t]));
         }
         // The mesh: each directed adjacency's data link and its credit link, reversed.

@@ -927,16 +927,19 @@ struct ResultDrain {
 // (#1018; #953): empty when they cannot, else why. Results never wait, so a FIFO past its depth is an L1Fault mid-run;
 // this finds it before anything runs. It replays the Streamer's firing and column 0's FIFOs (its words wait longest
 // for their row to be whole), clock by clock, at the fastest the machine allows:
-//   - a command fires once the last one's interval has passed (max(K, h, w); a stream's 1), once its operands can be
-//     in the L2 (`ready`, when given: run_distributed.hpp's operand_ready), and, a merge, once its partial can be staged:
+//   - a command fires once the last one's interval has passed (`timing`, when given: Streamer::timing, the machine's
+//     own, with its init lead, read spans and init spacing; else max(K, h, w), a stream's 1, a pass's K), once its
+//     operands can be in the L2 (`ready`, when given: run_distributed.hpp's operand_ready, rounded up to the next L2
+//     edge + sync, where their tile-ready token can reach the Streamer), and, a merge, once its partial can be staged:
 //     the Combiner stages one partial at a time, in the commands' order, after the merge before it is written and the
 //     slot's last result is, reading the partial's rows back at the L2's read ports. A reduction-ending command waits
 //     while the drain rule forbids its end (an even gap of 2..2h - 2 after a reduction still draining), and its phase is
 //     its end's parity, as the Streamer writes it;
-//   - result tile m's row i reaches column 0 at E_m + 2i, and is whole at the far column at E_m + 2i + w - 1;
+//   - result tile m's row i reaches column 0 at E_m + 2i (E_m: its fire + Streamer::timing's `first`, lead + K + D + 4;
+//     its fire + K when no timing is given), and is whole at the far column at E_m + 2i + w - 1;
 //   - the Combiner writes one whole row a clock, the oldest tile's first, and only while the crossing has room for its
-//     N L2 rows. A vector or pass tile's rows go one L2 row a clock from E_m - K_m + 2, and hold every array tile
-//     behind them (the receiver writes in order);
+//     N L2 rows. A vector or pass tile's rows go one L2 row a clock from its fire + `first` (a vector's lead + D + 2, a
+//     pass's 2; 2 when no timing is given), and hold every array tile behind them (the receiver writes in order);
 //   - the crossing is link.hpp's, its synchronizers included, and the L2 takes its rows in order at each edge of its own
 //     while the head row's bank has a write port left (l2.hpp's try_write). Where the L2's edges fall among the
 //     array's clocks is the run's, not the commands': every alignment is replayed.
@@ -946,7 +949,8 @@ struct ResultDrain {
 // L3's and DRAM's delays only slow the machine down, so a program can still fault mid-run; that fault stays the guard.
 // Refusing a program that runs is allowed, as for receiver_refusal: the replay is the fastest the rules allow.
 inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const ResultDrain& d,
-                                          const std::vector<std::int64_t>& ready = {}) {
+                                          const std::vector<std::int64_t>& ready = {},
+                                          const std::vector<Streamer::Timing>& timing = {}) {
     if (d.fifo_depth == 0 || d.row_bytes == 0 || d.crossing == 0 || d.banks == 0 || d.write_ports == 0 ||
         d.rows_per_slot == 0 || d.read_ports == 0 || !(d.l2_per_kpu > 0))
         return {};   // no drain stated: nothing to bound
@@ -964,9 +968,26 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
         any = true;
     }
     if (!any) return {};
+    if (!timing.empty() && timing.size() != n)
+        throw std::invalid_argument("cycle::receiver_drain_refusal: " + std::to_string(timing.size()) + " timings for " +
+                                    std::to_string(n) + " commands");
+    // A command's clocks from its fire: the interval before the next, and its end.
+    const auto interval_of = [&](std::size_t i) {
+        const StreamerCommand& c = cmds[i];
+        if (!timing.empty()) return timing[i].interval;
+        return c.stream ? 1 : c.pass ? std::int64_t(c.k) : std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes}));
+    };
+    const auto end_of = [&](std::size_t i) { return timing.empty() ? std::int64_t(cmds[i].k) : timing[i].end; };
+    // Its first result row's clock at the Combiner, from its fire (no timing: an array tile's at its end, K; a vector
+    // or pass tile's at 2).
+    const auto first_of = [&](std::size_t i) {
+        if (!timing.empty()) return timing[i].first;
+        return array_tile(cmds[i]) ? std::int64_t(cmds[i].k) : std::int64_t(2);
+    };
     // Array clocks an L2 clock, rounded up when the ratio is not whole: the replay's L2 then has no more edges than the
     // machine's, so its drain is never the faster (CodeRabbit on #1020).
     const std::int64_t P = std::max<std::int64_t>(1, std::int64_t(std::ceil(1.0 / d.l2_per_kpu - 1e-9)));
+    const bool whole = std::abs(1.0 / d.l2_per_kpu - double(P)) < 1e-9;
     const std::uint32_t per_l2_clock = d.banks * d.write_ports;
     const double per_clock = double(per_l2_clock) * d.l2_per_kpu;
     const double reads_per_clock = double(d.banks) * d.read_ports * d.l2_per_kpu;
@@ -1016,6 +1037,16 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
         std::deque<std::pair<std::int64_t, std::uint32_t>> pushed;   // the crossing's rows: the clock pushed, the bank
         std::deque<std::int64_t> returning;                           // the clocks the taken rows' credits are back
         std::vector<std::uint32_t> writes(d.banks);
+        // A command its operands gate fires as their tile-ready token arrives: the L2 pushes it at one of its edges,
+        // and the Streamer sees it at the sync-th of its own edges after, so at an L2 edge + sync. `ready` bounds the
+        // operands' last L2 write, no later than that token: the first such clock at or after it bounds the fire too.
+        // Only when the L2's clock divides the array's, so that its edges fall on the array's clocks.
+        const auto token_at = [&](std::int64_t r) {
+            if (!whole) return r;
+            const std::int64_t u = r - origin - std::int64_t(d.sync);   // origin + kP + sync >= r: k >= u / P
+            const std::int64_t k = u >= 0 ? (u + P - 1) / P : -((-u) / P);
+            return origin + k * P + std::int64_t(d.sync);
+        };
         const auto credits = [&](std::int64_t t) {
             while (!returning.empty() && returning.front() <= t) returning.pop_front();
             return std::int64_t(d.crossing) - std::int64_t(pushed.size()) - std::int64_t(returning.size());
@@ -1038,7 +1069,8 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
             // The Streamer fires its next command, if it can.
             if (next < n) {
                 const StreamerCommand& c = cmds[next];
-                bool can = now >= free_at && (next >= ready.size() || now >= ready[next]);
+                // A pass waits for its lanes' vectors, held, not for a slot's token.
+                bool can = now >= free_at && (next >= ready.size() || now >= (c.pass ? ready[next] : token_at(ready[next])));
                 if (can && c.result && c.result->merge) {
                     // Its partial: staged once the merge before it is written and the slot's last result is, then read.
                     if (staged == kNever && merges_open == 0 && slot_open[c.result->slot] == 0) {
@@ -1048,7 +1080,7 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
                     }
                     can = staged != kNever && now >= staged;
                 }
-                const std::int64_t e = now + std::int64_t(c.k);
+                const std::int64_t e = now + end_of(next);
                 if (can && reduction_end(c)) {
                     for (const Draining& r : draining) {
                         const std::int64_t g = e - r.end;
@@ -1064,7 +1096,7 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
                     }
                     if (c.result && (c.vector || c.pass || reduction_end(c))) {
                         const bool arr = array_tile(c);
-                        ts.push_back(Tile{next, c.result->slot, arr, c.result->merge, arr ? e : e - std::int64_t(c.k) + 2,
+                        ts.push_back(Tile{next, c.result->slot, arr, c.result->merge, now + first_of(next),
                                           c.a.lanes, arr ? c.b.lanes : 0, span_of(c), arr ? std::uint32_t(e & 1) : 0});
                         ++slot_open[c.result->slot];
                         if (c.result->merge) {
@@ -1072,7 +1104,7 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
                             staged = kNever;
                         }
                     }
-                    free_at = now + (c.stream ? 1 : std::int64_t(std::max({c.k, c.a.lanes, c.b.lanes})));
+                    free_at = now + interval_of(next);
                     ++next;
                 }
             }

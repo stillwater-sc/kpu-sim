@@ -112,7 +112,9 @@ struct NodeConfig {
     // fabric_rows x fabric_cols, derived by the Streamer.
     std::optional<::sw::kpu::schedule::ScheduleDerivation> array_schedule;
     std::size_t streamer_link = 32, result_link = 16;
-    std::size_t mover_l2_link = 4;   // each BlockMover's crossings into and out of the L2: entries (schedule_rates.hpp)
+    // Each BlockMover's crossings into and out of the L2: entries, for one row a KPU clock at the default clocks
+    // (mover_crossing_entries; the machine sizes them for its own, dmm_machine.hpp).
+    std::size_t mover_l2_link = mover_crossing_entries(1.0, 0.25);
     // The L1 vector buffer: rows each lane holds (#618, decision 7). From a deck, the array's side: an L1 stream
     // buffer is as deep as the side it feeds (#941, the static data path).
     std::size_t vector_rows = 16;
@@ -123,6 +125,12 @@ struct NodeConfig {
     // The device's name, the structure record's block ids' prefix (`<device>/l3[n]`, ...;
     // docs/plans/debug-server-hierarchy-views.md §3.1). Empty: the node names no blocks.
     std::string device;
+
+    // The node's Streamer, as the node builds it (below).
+    [[nodiscard]] Streamer::Config streamer_config() const {
+        return Streamer::Config{fabric_rows, fabric_cols, l2.slots,  l2.rows_per_slot, l2.row_bytes, element_bytes,
+                                read_delay,  0,           0,         init_lead_adjust, -1,          array_schedule};
+    }
 
     // From a dmm_mesh's cluster: its L3 tile's slots and banks, its compute tile's L2 slots and banks.
     static NodeConfig from(const program::platform::DeviceSpecification& d, std::uint32_t node) {
@@ -296,10 +304,7 @@ public:
         }
         if (!p.commands.empty()) {
             const std::uint32_t R = c.fabric_rows, C = c.fabric_cols;
-            st_ = &sim.add<Streamer>(n + ".st", kpu,
-                                     Streamer::Config{R, C, c.l2.slots, c.l2.rows_per_slot, c.l2.row_bytes, c.element_bytes,
-                                                      c.read_delay, 0, 0, c.init_lead_adjust, -1, c.array_schedule},
-                                     p.commands, p.l2);
+            st_ = &sim.add<Streamer>(n + ".st", kpu, c.streamer_config(), p.commands, p.l2);
             array_ = &sim.add<PEArray>(n + ".array", kpu, PEArray::Config{R, C, c.element_bytes, false, c.fp32_mac});
             combiner_ = &sim.add<Combiner>(n + ".combiner", kpu, Combiner::Config{C, C, c.l2.row_bytes, c.fp32_mac, c.element_bytes},
                                              p.commands);

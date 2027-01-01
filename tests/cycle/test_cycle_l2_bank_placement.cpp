@@ -98,16 +98,16 @@ TEST_CASE("L2 bank placement: the rungs at L-CA with the base bank at 0 and at s
         Cycle clocks;
         std::uint64_t stalls, result, write_waits;
     };
-    for (const Want& w : {Want{"matmul_int8_32x16x32_t16_pe16.csp", false, 496, 18, 16, 15},
-                          Want{"matmul_int8_32x16x32_t16_pe16.csp", true, 491, 20, 15, 10},
+    for (const Want& w : {Want{"matmul_int8_32x16x32_t16_pe16.csp", false, 491, 31, 20, 17},
+                          Want{"matmul_int8_32x16x32_t16_pe16.csp", true, 491, 34, 19, 15},
                           // 4 tiles a command, a vector a tile into each lane (block-algebra-programs.md step 1a), and
                           // one vector an L2 row (step 1b). The row is the 64 x 64 int8 array's side (#941): a 16 x 64
                           // tile is 16 rows, a lane of 64 a row (on a 16 x 16 array it was 64 rows, 931 clocks and 54
                           // and 84 conflicts)
-                          Want{"matmul_int8_32x64x32_k64_pe16.csp", false, 644, 1, 0, 0},
-                          Want{"matmul_int8_32x64x32_k64_pe16.csp", true, 644, 1, 0, 0},
-                          Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", false, 1891, 95, 16, 15},
-                          Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", true, 1916, 110, 15, 10}}) {
+                          Want{"matmul_int8_32x64x32_k64_pe16.csp", false, 624, 2, 0, 0},
+                          Want{"matmul_int8_32x64x32_k64_pe16.csp", true, 624, 2, 0, 0},
+                          Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", false, 1896, 130, 20, 17},
+                          Want{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", true, 1891, 126, 19, 15}}) {
         CAPTURE(w.file, w.skew);
         const Measured m = measure(w.file, w.skew);
         std::cout << line(w.file, w.skew, m) << "\n";

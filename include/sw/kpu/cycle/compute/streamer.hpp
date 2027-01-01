@@ -701,14 +701,72 @@ private:
     }
     // A's and B's reads wait the init's: R clocks, or its R·N reads at its rate when they take longer (#941, the
     // user's, 2026-12-20), so the L2's reads never exceed two a clock.
-    [[nodiscard]] std::uint32_t lead_of(const StreamerCommand& c) const {
+    [[nodiscard]] std::uint32_t lead_of(const StreamerCommand& c) const { return lead_of(config_, c); }
+    [[nodiscard]] static std::uint32_t lead_of(const Config& config, const StreamerCommand& c) {
         if (c.init.lanes == 0) return 0;
-        const std::uint32_t R = config_.a_lanes, r = init_rate(c);
+        const std::uint32_t R = config.a_lanes, r = init_rate(c);
         // A repeated row reads its N once, then a copy a clock a lane: every row (N − 1) / 2 clocks later.
         const std::int64_t reads = c.init.repeat ? std::int64_t(R) + (c.init.span - 1) / r
                                                  : (std::int64_t(R) * c.init.span + r - 1) / r;
-        return static_cast<std::uint32_t>(std::max<std::int64_t>(0, std::max<std::int64_t>(R, reads) + config_.init_lead_adjust));
+        return static_cast<std::uint32_t>(std::max<std::int64_t>(0, std::max<std::int64_t>(R, reads) + config.init_lead_adjust));
     }
+public:
+    // A command's clocks from the clock it fires: its lead (its A and B reads behind its init's), the interval the next
+    // command waits from that clock (the lead included), the clock its reduction ends, lead + K strides, and the
+    // clock its first result row reaches the Combiner. fire() waits the interval; receiver_drain_refusal (combiner.hpp,
+    // #1018) replays the same clocks, so its fires are never closer together than the machine's, and its tiles reach
+    // the Combiner in the machine's relation to each other.
+    //   first: an array command's element k of lane m leaves its lane at fire + lead + 2 + D + m + k (above) and is in
+    //   PE(m, 0)'s register a clock later, so PE(0, 0) launches its result at end + D + 2, and the north edge's link
+    //   puts it in column 0's FIFO at end + D + 4 (row i's, i rows further south, at end + D + 4 + 2i). A vector
+    //   command's row 0 is read at fire + 1 + lead, loads into the L1 vector buffer D clocks later, and reaches the
+    //   Combiner a clock after that, no sooner: lead + D + 2. A pass reads nothing: its held lanes stream the clock
+    //   after it fires, and its row 0 is at the east receiver no sooner than 2.
+    struct Timing {
+        std::int64_t lead = 0, interval = 0, end = 0, first = 0;
+    };
+    [[nodiscard]] static Timing timing(const Config& config, const ::sw::kpu::schedule::ScheduleDerivation& s,
+                                       const StreamerCommand& c) {
+        const std::uint32_t lead = lead_of(config, c);
+        const std::uint32_t reads = std::max(c.a.lanes, c.b.lanes);
+        const auto nv = [&](char side) { return c.vector || c.k == 0 ? 1u : (c.k - 1) / s.lane_depth(side) + 1; };
+        const std::uint32_t nva = nv('A'), nvb = nv('B');
+        // The lead shifts the whole command: its interval, and the drain rule's countdown, start that much later.
+        // An array command's reads on a side span its last read clock + 1 (fire()'s lane_reads; os: (lanes - 1)
+        // + (vectors - 1) d + 1): the next command's reads start after them. Its elements a lane take K strides.
+        const auto span = [&](const StreamerCommand::Operand& o, char side, std::uint32_t nv) -> std::int64_t {
+            return o.lanes == 0 || c.vector ? 0 : std::int64_t(s.read_clock(side, o.lanes - 1, nv - 1)) + 1;
+        };
+        // A pass's lanes stream k elements: the next command's loads into them wait for those to leave.
+        std::int64_t interval = c.stream ? 1 : c.pass ? std::int64_t(c.k) : std::max({std::int64_t(c.k) * s.element_stride(),
+                                          std::int64_t(c.a.lanes) * c.a.span, std::int64_t(c.b.lanes) * c.b.span,
+                                          (std::int64_t(reads) + c.halo2.lanes) * c.a.span,
+                                          span(c.a, 'A', nva), span(c.b, 'B', nvb)});
+        // An init stays pending until its reduction starts: at PE(h - 1, w - 1), lead + D + h + w + 2 clocks after
+        // this command fires. The next command's init reaches every row D + R + 2 clocks after that one fires, so
+        // it must fire more than lead + h + w - R clocks after this one, or its init would find this one's still
+        // pending (CodeRabbit on #746: two full-tile inits back to back met at PE(R - 1, C - 1)).
+        if (c.init.lanes > 0)
+            interval = std::max<std::int64_t>(interval, std::int64_t(c.a.lanes) + c.b.lanes - std::int64_t(config.a_lanes) + 1);
+        const std::int64_t end = std::int64_t(lead) + std::int64_t(c.k) * s.element_stride();
+        const std::int64_t D = config.read_delay;
+        const std::int64_t first = c.pass ? 2 : c.vector ? std::int64_t(lead) + D + 2 : end + D + 4;
+        return Timing{lead, std::int64_t(lead) + interval, end, first};
+    }
+    // Every command's, on a Streamer of `config` (its schedule derived as the constructor derives it, when empty).
+    [[nodiscard]] static std::vector<Timing> timings(const StreamerProgram& program, const Config& config) {
+        const ::sw::kpu::schedule::ScheduleDerivation s =
+            config.schedule ? *config.schedule
+                            : ::sw::kpu::schedule::derive(::sw::kpu::schedule::SpaceTimeMap::output_stationary(),
+                                                          ::sw::kpu::schedule::Rdg::matmul(), config.a_lanes, config.b_lanes,
+                                                          ::sw::kpu::schedule::Links::pe_array());
+        std::vector<Timing> t;
+        t.reserve(program.size());
+        for (const StreamerCommand& c : program) t.push_back(timing(config, s, c));
+        return t;
+    }
+
+private:
     // The clock reduction-ending command `c` would end, fired at `now`.
     [[nodiscard]] std::int64_t end_of(Cycle now, const StreamerCommand& c) const {
         return std::int64_t(now) + lead_of(c) + std::int64_t(c.k) * derivation().element_stride();
@@ -1006,27 +1064,9 @@ private:
         }
         for (const StreamerCommand::Operand* o : {&c.a, &c.b, &c.halo2, &c.init})
             if (o->lanes > 0 && !c.pass && --tokens_[o->slot]->feeds == 0) tokens_[o->slot].reset();   // its last Feed
-        const std::uint32_t nva = c.vector ? 1 : vectors(config_, 'A', c.k), nvb = c.vector ? 1 : vectors(config_, 'B', c.k);
         loads_left_[n] = static_cast<std::uint32_t>(due.size());   // a load a read (and a repeated init row's copy)
         records_[n].accepted = now;
-        // The lead shifts the whole command: its interval, and the drain rule's countdown, start that much later.
-        // An array command's reads on a side span its last read clock + 1 (above; os: (lanes - 1) + (vectors - 1) d
-        // + 1): the next command's reads start after them. Its elements a lane take K strides.
-        const auto span = [&](const StreamerCommand::Operand& o, char side, std::uint32_t nv) -> std::int64_t {
-            return o.lanes == 0 || c.vector ? 0 : std::int64_t(derivation().read_clock(side, o.lanes - 1, nv - 1)) + 1;
-        };
-        // A pass's lanes stream k elements: the next command's loads into them wait for those to leave.
-        std::int64_t interval = c.stream ? 1 : c.pass ? std::int64_t(c.k) : std::max({std::int64_t(c.k) * derivation().element_stride(),
-                                          std::int64_t(c.a.lanes) * c.a.span, std::int64_t(c.b.lanes) * c.b.span,
-                                          (std::int64_t(reads) + c.halo2.lanes) * c.a.span,
-                                          span(c.a, 'A', nva), span(c.b, 'B', nvb)});
-        // An init stays pending until its reduction starts: at PE(h - 1, w - 1), lead + D + h + w + 2 clocks after
-        // this command fires. The next command's init reaches every row D + R + 2 clocks after that one fires, so
-        // it must fire more than lead + h + w - R clocks after this one, or its init would find this one's still
-        // pending (CodeRabbit on #746: two full-tile inits back to back met at PE(R - 1, C - 1)).
-        if (c.init.lanes > 0)
-            interval = std::max<std::int64_t>(interval, std::int64_t(c.a.lanes) + c.b.lanes - std::int64_t(config_.a_lanes) + 1);
-        last_ = Last{now, std::int64_t(lead) + interval};
+        last_ = Last{now, timing(config_, derivation(), c).interval};
         if (c.last && !c.vector && !c.stream && !c.pass) {
             // Ends only grow (each command fires after the last one's interval, which covers its K), so a drain more
             // than the drain rule's reach behind this end (os: 2h - 2) can collide with nothing later.

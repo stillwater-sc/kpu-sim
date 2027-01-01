@@ -369,19 +369,18 @@ TEST_CASE("node: the schedule's rates beside the deck's L2, and the bounds they 
     CHECK(r.fill_needed[0] == 1.0);
     CHECK(r.fill_needed[1] == 1.0);
     // The L2: 4 banks x 2 read ports a 250 MHz clock serve 2 rows an array clock, the two sides' need exactly. A fill
-    // is the mover's crossing's: 4 entries every 2 L2 clocks, 8 array clocks, 0.5 rows a clock (its bus carries 1, the
-    // write ports 1). So the reads are within, and each operand is fill-bound: step 1b's 756 -> 931 on k64.
+    // is the mover's one L2 write a clock: its crossing is as deep as its round trip (mover_crossing_entries, 10 at
+    // these clocks, 1.25 rows a clock), where 4 entries held it to 0.5 (step 1b's 756 -> 931 on k64). So the reads are
+    // within, and no operand is fill-bound alone.
     CHECK(r.reads_provided == 2.0);
-    CHECK(r.fill_provided == 0.5);
+    CHECK(r.fill_provided == 1.0);
     // The two fills share the L2's write ports: 4 banks x 1 a 250 MHz clock take 1 row an array clock, and they need 2.
     CHECK(r.writes_provided == 1.0);
-    CHECK_THAT(r.fill_limit, ContainsSubstring("the mover's crossing, 4 entries every 2 L2 clocks"));
-    REQUIRE(r.bounds.size() == 3);
-    CHECK_THAT(r.bounds[0], ContainsSubstring("fill-bound: A needs 1 row a clock while a tile streams, the L2 provides 0.5"));
-    CHECK_THAT(r.bounds[1], ContainsSubstring("fill-bound: B needs 1"));
-    CHECK_THAT(r.bounds[2], ContainsSubstring("fill-bound: the two fills need 2 rows a clock, the L2's write ports take 1"));
+    CHECK_THAT(r.fill_limit, ContainsSubstring("the mover's one L2 write a clock, a 64-byte row of its 64-byte bus"));
+    REQUIRE(r.bounds.size() == 1);
+    CHECK_THAT(r.bounds[0], ContainsSubstring("fill-bound: the two fills need 2 rows a clock, the L2's write ports take 1"));
     CHECK_THAT(r.describe(), ContainsSubstring("reads A 1, B 1 a clock (the L2 serves 2)"));
-    // At 500 MHz the crossing turns over in 4 array clocks: a fill of 1 row a clock, the bus's, and no bound.
+    // At 500 MHz a fill is 1 row a clock, the bus's, and the write ports take 2: no bound.
     const ScheduleRates fast = schedule_rates(d, 1.0, 0.5);
     CHECK(fast.fill_provided == 1.0);
     CHECK(fast.reads_provided == 4.0);

@@ -290,7 +290,7 @@
       {
         "record": "aflow",
         "rule": "A8",
-        "message": "its pass, command 2, fired at 100",
+        "message": "its pass, command 2, fired at 88",
         "why": "a held stream row streaming a clock before its pass starts it, the clock after the pass's fire (#1001 step 2)",
         "edits": [
           {

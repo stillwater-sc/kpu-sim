@@ -48,7 +48,8 @@ if (drop === "slots") { m.version = 6; for (const n of m.nodes) delete n.streams
 if (drop === "tiles") delete m.tiles;
 if (drop === "cut") {   // a record its cap stopped half way: inside a command, so one is left short of its rows
   // Half the run can fall between two commands (the 4 x 4 spec: command 9 ends at 547, 10 starts at 584), so the
-  // cut is the middle of the first A or B command still streaming at half the run, or the next one after it.
+  // cut is the middle of the first A or B command still streaming at half the run, or the next one after it; if every
+  // one has ended by then (M7's stream and pass end at 104 of 210), the middle of the last one to end.
   const m0 = JSON.parse(JSON.stringify(m)), half = Math.floor(m.end / 2);
   AD.manifest(m0);
   const e0 = m0.nodes[0], b0 = {};
@@ -60,7 +61,9 @@ if (drop === "cut") {   // a record its cap stopped half way: inside a command, 
     span.set(r.command, [Math.min(s[0], r.issued), Math.max(s[1], r.last_out)]);
   }
   const at = [...span.values()].filter(s => s[1] >= half).sort((x, y) => x[0] - y[0])[0];
-  m.truncated_at = at ? Math.max(half, Math.floor((at[0] + at[1]) / 2)) : half;
+  const last = [...span.values()].sort((x, y) => y[1] - x[1])[0];
+  m.truncated_at = at ? Math.max(half, Math.floor((at[0] + at[1]) / 2))
+                      : last ? Math.floor((last[0] + last[1]) / 2) : half;
 }
 if (drop === "window") m.window = { from: 0, to: Math.floor(m.end / 2) };   // frames for half the run, the rest whole
 AD.manifest(m);

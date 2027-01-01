@@ -75,7 +75,8 @@ struct ScheduleRates {
 // The schedule's rates and the deck's, for device `d`'s nodes (all alike), at the machine's clocks.
 inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification& d, double kpu_ghz = 1.0,
                                     double l2_ghz = 0.25, std::size_t sync = 2) {
-    const NodeConfig c = NodeConfig::from(d, 0);
+    NodeConfig c = NodeConfig::from(d, 0);
+    c.mover_l2_link = mover_crossing_entries(kpu_ghz, l2_ghz, sync);   // as the machine sizes it
     ScheduleRates r;
     r.derivation = c.array_schedule
                        ? *c.array_schedule
@@ -94,6 +95,8 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
     // (a row narrower than the bus, #993) one row, the mover's one L2 write a clock
     const double bus = std::min(1.0, double(c.mover_bytes) / c.l2.row_bytes);
     const double ports = double(c.l2.banks) * c.l2.write_ports * per_l2;
+    // The machine sizes the crossing for a row a clock (mover_crossing_entries, above), so it binds only a NodeConfig
+    // built with a shallower one.
     const double crossing = double(c.mover_l2_link) / turnover;
     r.fill_provided = std::min({bus, ports, crossing});
     r.writes_provided = ports;
