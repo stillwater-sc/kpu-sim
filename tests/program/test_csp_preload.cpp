@@ -161,6 +161,7 @@ TEST_CASE("#1057: L-B computes the preloaded program's values as the loaded prog
     CHECK(tc.trace->ops()[1].kind == TileOpKind::L3Load);
     const csp::TileOpsCheck th = csp::check_tileops(held, in);
     INFO(th.bad << th.no_trace);
+    REQUIRE(th.trace.has_value());   // replayed, not skipped as a program with no trace
     CHECK(th.bad.empty());
 }
 
@@ -187,6 +188,10 @@ TEST_CASE("#1057: the structure refuses a preload no level could run as written 
   }
 )" + kTail;
     CHECK_THAT(structure_error(load_into), ContainsSubstring("slot l3[0]:0 is not one of channel ld's"));
+    // A preload built in code, not read: an L3 slot with an L1 station is refused, not taken for another slot.
+    csp::DistributedProgram built = csp::lang::parse_distributed(preloaded());
+    built.preloads[1].to = csp::SlotRef{csp::SlotRef::Pool::L3, 0, 2, csp::SlotRef::Station::A};
+    CHECK_THAT(csp::validate_structure(built), ContainsSubstring("an L3 slot names no L1 station"));
     // The statement's own syntax: its reads are stated.
     CHECK_THAT(structure_error(preloaded("preload B[0,0] to l3[0]:1;")), ContainsSubstring("reads"));
 }

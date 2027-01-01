@@ -412,6 +412,9 @@ inline std::string validate_structure(const DistributedProgram& p) {
             return w + "the tile is outside " + o->name + "'s tiles";
         if (pl.to.pool != SlotRef::Pool::L3)
             return w + "a preload fills an L3 slot, not " + pl.to.to_string() + ": L2 and L1 are filled by the BlockMover and the Streamer";
+        // An L3 slot names no L1 station: one that did would compare unequal to the channels' slot of the same number,
+        // and slip past the owner and twice checks below (CodeRabbit, local review of #1057 step 1).
+        if (pl.to.station != SlotRef::Station::None) return w + "an L3 slot names no L1 station";
         if (!node_ok(pl.to.node)) return w + pl.to.to_string() + " is off the mesh";
         if (const auto it = owner.find(pl.to); it != owner.end())
             return w + "slot " + pl.to.to_string() + " belongs to channel " + it->second +
