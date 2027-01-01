@@ -97,9 +97,9 @@ each, at 250 MHz). Whichever bank a row goes to, it meets another write there. T
 and gains 5 on l2acc (0.3%), so the measurement does not ask for a placement change. The cost that remains is the write
 capacity at the interleave's peak, which the plan keeps fixed (decision 3).
 
-On k64 (one vector an L2 row): at base 0, 48 of the 54 are the Writebacks' reads, 50 of all waiting for bank 0, and
-6 the BlockMover's writes; at s mod 4, 32 are the Streamer's own A and B reads meeting in one bank, and 48 the
-Writebacks'. The run keeps its read delay (no L1Fault), but it is the contention the bank plan's layout removes.
+On k64 (one vector an L2 row), both placements leave 2 conflicts, both the Writebacks' reads (bank 1 at base 0,
+banks 0 and 2 at s mod 4). The Streamer's A and B reads and the BlockMover's writes wait for no bank, and the run
+keeps its read delay (no L1Fault).
 
 This measures today's model: 4 banks with 2 read ports and 1 write port each. The second read port is why the
 Streamer's A and B rows never conflict, even though row k of each is in bank k mod 4. Such a bank is not a 250 MHz
