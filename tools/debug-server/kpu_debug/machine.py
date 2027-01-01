@@ -523,7 +523,7 @@ class MachineRun:
         """The tiles the harness placed in L3 before the run (#1057, the manifest's optional `preloads`): the set of
         (node, slot, tile) each declares. dflow_mesh_check.py's P1 checks them against the residencies."""
         pls = m.get("preloads", [])
-        if not isinstance(pls, list) or any(not isinstance(p, dict) or any(type(p.get(k)) is not int or p[k] < 0
+        if not isinstance(pls, list) or any(not isinstance(p, dict) or any(type(p.get(k)) is not int or not 0 <= p[k] <= NONE32
                                                                               for k in ("tile", "node", "slot", "reads"))
                                             for p in pls):
             raise Unreadable(f"{d}: preloads is not a list of {{tile, node, slot, reads}}")
@@ -1030,21 +1030,26 @@ class MachineRun:
         held_by = {(x["writer"], x["tile"]) for x in (self.residencies or ()) if self.finished   # event rows
                    if x["layer"] == l2 and x["ready"] != NONE64 and x["reader"] == NONE64 and x["release"] == NONE64}
         data = CAUSE_KINDS.index("data")
-        # The preloaded tiles (#1057): a tile a preload declares whose L3 residency there no event wrote, held from 0.
-        # A read of one out of L3 is where its data starts, as a DMA Load's read of DRAM is: the program put it there.
+        # The preloaded tiles (#1057): a tile a preload declares whose L3 residency there no event wrote, ready from 0.
+        # A read of one out of that slot is where its data starts, as a DMA Load's read of DRAM is: the program put it
+        # there. Matched by (node, slot, tile), so the same tile read out of another node's L3 is not one (CodeRabbit on #1061).
         placed = set()
         for x in self.residencies or ():
-            if x["layer"] == l3 and x["writer"] == NONE64 and x["arrive"] == 0:
+            if x["layer"] == l3 and x["writer"] == NONE64 and x["arrive"] == 0 and x["ready"] == 0:
                 mt = re.search(r"(?:^|/)l3\[(\d+)\]$", self.dflow["lanes"][x["lane"]])
                 if mt and (int(mt.group(1)), x["slot"], x["tile"]) in self.preloads:
-                    placed.add(x["tile"])
+                    placed.add((int(mt.group(1)), x["slot"], x["tile"]))
+
+        def read_of_placed(x):   # an event reading out of a node's L3 slot: its lane is that L3's (l3[n]/bm[k])
+            mt = re.search(r"(?:^|/)l3\[(\d+)\]/", self.dflow["lanes"][ev["lane"][x]])
+            return bool(mt) and (int(mt.group(1)), ev["src_addr"][x], ev["tile"][x]) in placed
         out, bubbles = [], set()
         for r in results:
             back = self._reach(r, True)
             # Where the data edges end: an event with none in. Complete only at a DMA Load from DRAM, or a read of a
             # preloaded tile out of L3.
             ends = [x for x in back if not any(self.causes["kind"][c] == data for c in self.cause_in[x])]
-            preloaded = {x for x in ends if ev["src"][x] == l3 and ev["tile"][x] in placed}
+            preloaded = {x for x in ends if ev["src"][x] == l3 and read_of_placed(x)}
             dma_loads = {x for x in ends if ev["kind"][x] == dma and ev["src"][x] == dram}
             loads = dma_loads | preloaded
             missing = sorted(set(ends) - loads, key=lambda x: (ev["cycle"][x], x))

@@ -85,6 +85,24 @@ def preload_cases(pre, copy, expect, failures):
         p["slot"] += 8
     (dflow(d) / "manifest.json").write_text(json.dumps(m))
     expect("preloads declared in other slots", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_not_ready")   # placed at 0, but ready only at 1000 ps (CodeRabbit on #1061)
+    cols, m = table(d, "residencies")
+    a = next(i for i in range(len(cols["writer"])) if cols["writer"][i] == NONE64 and cols["layer"][i] == 1)
+    cols["ready"][a] = 1000
+    cols["release"][a] = max(cols["release"][a], 1000)
+    write(d, "residencies", cols, m)
+    expect("a preloaded slot ready after 0", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_read_elsewhere")   # the tile read out of a slot other than its preload's (CodeRabbit on #1061)
+    cols, m = table(d, "events")
+    f = next(e for e in range(len(cols["kind"])) if m["event_kinds"][cols["kind"][e]] == "BLOCK_MOVE" and cols["src"][e] == 1)
+    cols["src_addr"][f] += 9
+    write(d, "events", cols, m)
+    expect("a preloaded tile read out of another slot", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_reads_past_32_bits")   # the shared reader refuses it, and so does the debug server
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    m["preloads"][0]["reads"] = 1 << 32
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    expect("a preload's reads past 32 bits", d, 2, says="preloads is not a list")
     d = copy(pre, "preload_malformed")
     m = json.loads((dflow(d) / "manifest.json").read_text())
     m["preloads"][0]["tile"] = -1

@@ -471,8 +471,8 @@ def check_preloads(m, T, fail):
     nt, declared = T["tiles"]["rows"], set()
     for i, p in enumerate(pls):
         keys = ("tile", "node", "slot", "reads")
-        if not isinstance(p, dict) or any(type(p.get(k)) is not int or p.get(k) < 0 for k in keys):
-            fail("P1", f"preload {i} is {p!r}, not {{tile, node, slot, reads}} of unsigned integers")
+        if not isinstance(p, dict) or any(type(p.get(k)) is not int or not 0 <= p[k] <= 0xFFFFFFFF for k in keys):
+            fail("P1", f"preload {i} is {p!r}, not {{tile, node, slot, reads}} of unsigned 32-bit integers")
             continue
         if p["tile"] >= nt:
             fail("P1", f"preload {i}'s tile {p['tile']} is past the record's {nt}")
@@ -490,9 +490,9 @@ def check_preloads(m, T, fail):
         blk = lanes[X["lane"][i]].get("block", "") if isinstance(lanes[X["lane"][i]], dict) else ""
         mt = L3_BLOCK.search(blk) if isinstance(blk, str) else None   # M7 reports a block that is not a string
         key = (int(mt.group(1)) if mt else None, X["slot"][i], X["tile"][i])
-        if key not in declared or X["arrive"][i] != 0:
-            fail("P1", f"residency {i}: {blk} slot {X['slot'][i]} holds tile {X['tile'][i]} from {X['arrive'][i]} ps, "
-                       f"written by no event, and no preload declares it there from 0")
+        if key not in declared or X["arrive"][i] != 0 or X["ready"][i] != 0:   # ready at 0 too (CodeRabbit on #1061)
+            fail("P1", f"residency {i}: {blk} slot {X['slot'][i]} holds tile {X['tile'][i]} from {X['arrive'][i]} ps "
+                       f"(ready {X['ready'][i]}), written by no event, and no preload declares it there ready from 0")
             continue
         placed.add(key)
     for (n, s, t) in sorted(declared - placed):
