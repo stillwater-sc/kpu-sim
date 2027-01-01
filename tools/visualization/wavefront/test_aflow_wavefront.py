@@ -106,12 +106,51 @@ class Wavefront(unittest.TestCase):
         self.assertEqual(render(BUNDLE, "-o", out, "--every", "4").returncode, 0)
         many = len(list(out.glob("frame*.png")))
         (out / "notes.txt").write_text("kept")
+        (out / "frame1.png").write_text("not the renderer's name: kept")
+        Image.new("RGB", (2, 2)).save(out / "frame100000.png")   # past frame 99999, still the renderer's
         p = render(BUNDLE, "-o", out, "--every", "64")
         self.assertEqual(p.returncode, 0, p.stderr)
-        few = len(list(out.glob("frame*.png")))
+        few = sum(1 for f in out.glob("frame*.png") if aw.FRAME_NAME.fullmatch(f.name))
         self.assertLess(few, many)
         self.assertIn(f"{few} frames", p.stdout)
         self.assertTrue((out / "notes.txt").exists(), "a file the renderer did not write is kept")
+        self.assertTrue((out / "frame1.png").exists())
+        self.assertFalse((out / "frame100000.png").exists(), "a six-digit frame is the renderer's too")
+
+    def test_output_kinds(self):
+        d = self.tmp / "frames.v1"        # an existing directory, with a suffix
+        d.mkdir()
+        p = render(BUNDLE, "-o", d, "--every", "64")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(list(d.glob("frame*.png")))
+        p = render(BUNDLE, "-o", self.tmp / "out.gif")
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("a video", p.stderr)
+
+    def test_dots_stay_in_their_cell(self):
+        # A result or init dot changes only its own PE's cell, at every PE size.
+        man, nodes = aw.load(BUNDLE, None)
+        n = nodes[0]
+        clock = next((t for t in sorted(n.pes) if np.isin(n.pes[t]["loc"], (3, 5)).any()), None)
+        self.assertIsNotNone(clock, "the record has no dot to draw")
+        e = n.pes[clock]
+        dot = np.isin(e["loc"], (3, 5))
+        cells = {(int(i), int(j)) for i, j in zip(e[dot]["row"], e[dot]["col"])}
+        for cell in (1, 2, 3, 5):
+            with self.subTest(cell=cell):
+                p = aw.Panel(n, cell, 16, 44, (min(n.active), max(n.active)))
+                with_dots = np.zeros((44 + p.height + 8, 16 + p.width + 8, 3), dtype=np.uint8)
+                p.draw(with_dots, clock)
+                n.pes[clock] = e[~dot]
+                try:
+                    without = np.zeros_like(with_dots)
+                    p.draw(without, clock)
+                finally:
+                    n.pes[clock] = e
+                ys, xs = np.nonzero((with_dots != without).any(axis=2))
+                self.assertTrue(len(ys))
+                outside = {((y - p.ay) // cell, (x - p.ax) // cell) for y, x in zip(ys, xs)} - cells
+                self.assertFalse(outside, f"dots drawn over PEs {sorted(outside)[:4]}")
 
     def test_named_nodes(self):
         nodes = self.recorded()

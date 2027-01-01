@@ -24,6 +24,7 @@ Several nodes are drawn side by side, laid out as the mesh (a square grid), on o
 import argparse
 import json
 import math
+import re
 import struct
 import subprocess
 import sys
@@ -179,8 +180,9 @@ class Panel:
         img[self.ay:self.ay + self.h, self.ax:self.ax + self.w] = big
         d = max(1, c // 3)
         for (i, j, col) in dots:
-            y, x = self.ay + i * c + c // 2, self.ax + j * c + c // 2
-            img[y - d:y + d + (c % 2), x - d:x + d + (c % 2)] = col
+            y0, x0 = self.ay + i * c, self.ax + j * c            # the PE's cell, which the dot stays inside
+            y, x = y0 + c // 2, x0 + c // 2
+            img[max(y0, y - d):min(y0 + c, y + d + (c % 2)), max(x0, x - d):min(x0 + c, x + d + (c % 2))] = col
         # The edges: A buffers west, B buffers north.
         lanes = n.lanes.get(clock)
         sx, sy = self.ax - self.STRIP - 2, self.ay - self.STRIP - 2
@@ -207,6 +209,10 @@ class Panel:
         return useful
 
 
+VIDEO = {".mp4", ".mkv", ".mov"}
+FRAME_NAME = re.compile(r"frame[0-9]{5,}\.png")
+
+
 def frame_plan(active, every, idle, fps, shots=frozenset()):
     """The frames to draw, each (kind, first clock, last clock, the clock drawn), from the sorted active clocks.
 
@@ -227,7 +233,9 @@ def frame_plan(active, every, idle, fps, shots=frozenset()):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("run")
-    ap.add_argument("-o", "--out", required=True, help="the video (.mp4), or a directory for PNG frames")
+    ap.add_argument("-o", "--out", required=True,
+                    help="the video (.mp4, .mkv or .mov), or a directory for PNG frames (an existing one, or a new "
+                         "path without a suffix)")
     ap.add_argument("--nodes", help="the nodes to draw, comma-separated (default: every node recorded)")
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--cell", type=int, default=0, help="pixels a PE (default: 8 for one node, 5 for several)")
@@ -243,6 +251,11 @@ def main():
         shots = {int(x) for x in a.frames.split(",")} if a.frames else set()
     except ValueError:
         ap.error("--nodes and --frames take comma-separated integers")
+    out = Path(a.out)
+    video = out.suffix.lower() in VIDEO and not out.is_dir()
+    if not video and out.suffix and not out.is_dir():
+        ap.error(f"-o {out}: a video ({', '.join(sorted(VIDEO))}) or a directory for PNG frames "
+                 f"(a new one has no suffix)")
     man, nodes = load(a.run, want)
     end = man.get("end") or max(max(n.active, default=0) for n in nodes)
     cell = a.cell or (8 if len(nodes) == 1 else 5)
@@ -273,12 +286,12 @@ def main():
     plan = frame_plan(active, a.every, a.idle, a.fps, shots)
     title = a.title or f"{man.get('producer', 'kpu-run')}: {len(nodes)} node(s), {nodes[0].R} x {nodes[0].C} PEs"
     total_pe = sum(n.R * n.C for n in nodes)
-    out = Path(a.out)
-    png_dir = out if out.suffix == "" else None
+    png_dir = out if not video else None
     if png_dir:
         png_dir.mkdir(parents=True, exist_ok=True)
-        for old in png_dir.glob("frame[0-9][0-9][0-9][0-9][0-9].png"):   # an earlier render's frames, not others
-            old.unlink()
+        for old in png_dir.glob("frame*.png"):   # an earlier render's frames (frame00000.png on), not others
+            if FRAME_NAME.fullmatch(old.name):
+                old.unlink()
         ff = None
     else:
         ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
