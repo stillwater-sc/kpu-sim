@@ -111,6 +111,20 @@ def preload_cases(pre, copy, expect, failures):
     cols["src_addr"][f] += 9
     write(d, "events", cols, m)
     expect("a preloaded tile read out of another slot", d, 1, says="not a DMA Load or a preloaded tile")
+    # The tile read out of another node's L3 (CodeRabbit on #1061): its feed moved onto a lane of node 1's L3, with
+    # node 1's address, and no data edge into it (it has none: it is an end). A tile-only match takes it for node 0's
+    # preload; the (node, slot, tile) match does not.
+    d = copy(pre, "preload_read_on_another_node")
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    m["lanes"].append({"block": "dmm1x1/l3[1]/bm[4]"})
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    other = len(m["lanes"]) - 1
+    cols, m = table(d, "events")
+    f = next(e for e in range(len(cols["kind"])) if m["event_kinds"][cols["kind"][e]] == "BLOCK_MOVE" and cols["src"][e] == 1)
+    cols["lane"][f] = other
+    cols["src_addr"][f] += 1 << 32
+    write(d, "events", cols, m)
+    expect("a preloaded tile read out of another node's L3", d, 1, says="not a DMA Load or a preloaded tile")
     d = copy(pre, "preload_reads_past_32_bits")   # the shared reader refuses it, and so does the debug server
     m = json.loads((dflow(d) / "manifest.json").read_text())
     m["preloads"][0]["reads"] = 1 << 32
