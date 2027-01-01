@@ -85,6 +85,19 @@ def preload_cases(pre, copy, expect, failures):
         p["slot"] += 8
     (dflow(d) / "manifest.json").write_text(json.dumps(m))
     expect("preloads declared in other slots", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_on_node_1")   # the one node relabelled node 1: its reads' addresses pack the node (1 << 32)
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    m["lanes"] = [dict(ln, block=ln["block"].replace("l3[0]", "l3[1]")) if isinstance(ln, dict) else ln.replace("l3[0]", "l3[1]")
+                  for ln in m["lanes"]]
+    for p in m["preloads"]:
+        p["node"] = 1
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    cols, m = table(d, "events")
+    for e in range(len(cols["kind"])):
+        if cols["src"][e] == 1:   # read out of L3
+            cols["src_addr"][e] += 1 << 32
+    write(d, "events", cols, m)
+    expect("the preloaded run on node 1", d, 0, "--results", "1", "--verbose", says="2 read(s) of preloaded tiles")
     d = copy(pre, "preload_not_ready")   # placed at 0, but ready only at 1000 ps (CodeRabbit on #1061)
     cols, m = table(d, "residencies")
     a = next(i for i in range(len(cols["writer"])) if cols["writer"][i] == NONE64 and cols["layer"][i] == 1)

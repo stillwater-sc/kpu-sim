@@ -1041,8 +1041,10 @@ class MachineRun:
                     placed.add((int(mt.group(1)), x["slot"], x["tile"]))
 
         def read_of_placed(x):   # an event reading out of a node's L3 slot: its lane is that L3's (l3[n]/bm[k])
+            # Its src_addr packs the node above the slot ((node << 32) + slot): the slot is the low 32 bits
+            # (CodeRabbit on #1061; a node-1 preload failed the check with the whole address).
             mt = re.search(r"(?:^|/)l3\[(\d+)\]/", self.dflow["lanes"][ev["lane"][x]])
-            return bool(mt) and (int(mt.group(1)), ev["src_addr"][x], ev["tile"][x]) in placed
+            return bool(mt) and (int(mt.group(1)), ev["src_addr"][x] & NONE32, ev["tile"][x]) in placed
         out, bubbles = [], set()
         for r in results:
             back = self._reach(r, True)
