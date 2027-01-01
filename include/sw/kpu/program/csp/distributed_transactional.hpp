@@ -185,6 +185,11 @@ public:
     // Time `p`, whose operands' shapes and values `inputs` holds, in the order `executed` (L-B's run of it), then
     // apply its values in the timed order: value_failure() says why they could not be, and values() holds them.
     Summary run(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
+        // A preload (#1057) is L-B's and the tile-op trace's so far: its slots are timed in step 2 of
+        // docs/plans/csp-preload.md. Until then, not run, rather than a feed of a slot this level thinks empty.
+        if (!p.preloads.empty())
+            throw NotTimed(level_ + ": a preload (" + p.preloads.front().tile.to_string() + " in " + p.preloads.front().to.to_string() +
+                           ") is not timed yet (#1057 step 2)");
         p_ = &p;
         shapes_ = &inputs;
         reset();
