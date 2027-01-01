@@ -66,7 +66,7 @@ public:
     };
 
     // DRAM starts as `values` (an operand per declared operand, of its declared type, accumulator, shape and
-    // tiling); every slot is free and every store buffer empty.
+    // tiling); every slot is free, but the preloaded ones (#1057), and every store buffer empty.
     // The program's structure (validate_structure) and its call forms are checked first, as L-B always has.
     // Nothing of `p` is kept: it need not outlive this state (CodeRabbit, local review of #795 PR 1).
     void reset(const DistributedProgram& p, const TileProgram& values) {
@@ -93,6 +93,10 @@ public:
         buffers_.assign(p.channels.size(), {});
         calls_ = 0;
         peak_live_ = 0;
+        // The preloads (#1057): each tile in its L3 slot before the first action, with the values its Load would have
+        // read from DRAM.
+        for (const MeshPreload& pl : p.preloads)
+            fill(pl.to, pl.tile, extract_tile(dram_.operand(pl.tile.operand), pl.tile.ti, pl.tile.tj), pl.reads);
     }
 
     // At the end: a residency still expecting merges, or reads (its credit would never return), is refused, and so is

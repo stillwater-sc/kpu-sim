@@ -189,6 +189,16 @@ set_tests_properties(test_csp2_files PROPERTIES
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 )
 
+# csp 2's preload: an input tile in L3 at time 0, at every level (#1057, docs/plans/csp-preload.md)
+kpu_add_component_test(test_csp_preload "program"
+    test_csp_preload.cpp
+)
+
+set_tests_properties(test_csp_preload PROPERTIES
+    LABELS "program;csp;csp2;v0.11"
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+)
+
 # L-T1 on csp 2: the fabric's chain pipeline, L2 double buffering, the L2 slot credits (one format, M5-2d)
 kpu_add_component_test(test_csp2_pipeline "program"
     test_csp2_pipeline.cpp

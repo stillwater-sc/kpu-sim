@@ -196,6 +196,7 @@ public:
         expect("{");
         while (word("tensor") || word("vector")) p.operands.push_back(operand());
         while (word("channel")) channel(p);
+        while (word("preload")) preload(p);
         while (word("process")) process(p);
         expect("}");
         if (peek().kind != Token::Kind::End) throw SyntaxError(line(), "text after the program");
@@ -503,6 +504,19 @@ private:
         p.channels.push_back(c);
     }
 
+    // preload A[0,0] to l3[1]:0 reads 1;   a tile in an L3 slot at time 0 (#1057)
+    void preload(DistributedProgram& p) {
+        MeshPreload pl;
+        pl.line = line();
+        take();
+        pl.tile = tile(p);
+        expect_word("to");
+        pl.to = slot();
+        pl.reads = reads();
+        expect(";");
+        p.preloads.push_back(pl);
+    }
+
     void process(DistributedProgram& p) {
         take();
         MeshProcess pr;
@@ -796,7 +810,7 @@ private:
 
 inline DistributedProgram parse_distributed(const std::string& text) { return DistributedParser(text).parse(); }
 
-// The canonical text: one declaration or action per line, channels before processes, each in the
+// The canonical text: one declaration or action per line, channels, then preloads, before processes, each in the
 // program's own order; a process read with loops keeps them (BodyStmt), while its actions are still what they
 // expanded to.
 inline std::string print_distributed(const DistributedProgram& p) {
@@ -823,6 +837,9 @@ inline std::string print_distributed(const DistributedProgram& p) {
         }
         o << ";\n";
     }
+    if (!p.preloads.empty()) o << "\n";
+    for (const MeshPreload& pl : p.preloads)
+        o << "  preload " << pl.tile.to_string() << " to " << pl.to.to_string() << " reads " << pl.reads << ";\n";
     // A compact body, as written: its loops and its actions' text.
     const auto body = [&o](const std::vector<BodyStmt>& b, int depth, const auto& self) -> void {
         for (const BodyStmt& s : b) {

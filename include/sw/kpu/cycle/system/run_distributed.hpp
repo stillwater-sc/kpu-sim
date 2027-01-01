@@ -282,6 +282,11 @@ inline std::string unsupported(const dist::DistributedProgram& source, const pro
     using dist::MeshAction;
     // A deck whose array is not output-stationary (#913): a refusal, before NodeConfig::from would throw it.
     if (std::string why = non_os_refusal(d); !why.empty()) return why;
+    // A preload (#1057) is placed in its L3 slot by step 3 of docs/plans/csp-preload.md; until then the machine would
+    // start with the slot empty, and its feed would wait for a write that never comes.
+    if (!source.preloads.empty())
+        return "a preload (" + source.preloads.front().tile.to_string() + " in " + source.preloads.front().to.to_string() +
+               ") is not placed at L-CA yet (#1057 step 3)";
     // The L1 stations (#962): a gemm into north and its collect are one command (lower_l1_stations); the rest is
     // step 6's. What follows is checked on the program as lowered.
     const L1Lowering low = lower_l1_stations(source);

@@ -601,6 +601,9 @@ public:
     }
 
     Summary run(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
+        if (!p.preloads.empty())   // #1057 step 2, as L-T1's run says; before decompose, which would read an empty slot
+            throw NotTimed(level_ + ": a preload (" + p.preloads.front().tile.to_string() + " in " + p.preloads.front().to.to_string() +
+                           ") is not timed yet (#1057 step 2)");
         res_.emplace(spec_, p.node_count(), clk_);
         legs_ = decompose(p, inputs, executed, *res_);
         main_.clear();
