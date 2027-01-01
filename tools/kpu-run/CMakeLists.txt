@@ -1048,6 +1048,23 @@ if(KPU_BUILD_TESTS)
             COMMAND ${KPU_PYTHON3} ${_tflow_check} ${_v3_bundle})
         add_test(NAME tflow_check_selftest
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_tflow_check.py ${_v3_bundle})
+        # A preload (#1057 step 2): the preloaded matmul's L-T1 and L-T2 records. Each preloaded slot's residency is
+        # Seeded, which TF9 accepts as filled by no DMA; without the flag TF9 refuses it (nothing filled the slot).
+        set(_preload_dir ${CMAKE_CURRENT_BINARY_DIR}/runs/csp2_preload)
+        add_test(NAME kpu_run_csp2_preload_run_dir
+            COMMAND ${CMAKE_COMMAND}
+                -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_4_preload.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_preload_dir}
+                -DEXPECT_CODE=0
+                -DMUST_MATCH=L-T1.s.values,.applied.in.its.timed.order,.match.L-B.s.*L-T2.s.values,.applied.in.its.timed.order,.match.L-B.s
+                -DMUST_NOT_MATCH=FAILED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_csp2_preload_run_dir PROPERTIES LABELS "program;driver;csp2;v0.11"
+                             FIXTURES_SETUP csp2_preload_run_dir)
+        add_test(NAME tflow_check_csp2_preload_lt1 COMMAND ${KPU_PYTHON3} ${_tflow_check} ${_preload_dir}/tflow)
+        add_test(NAME tflow_check_csp2_preload_lt2 COMMAND ${KPU_PYTHON3} ${_tflow_check} ${_preload_dir}/lt2.tflow)
+        set_tests_properties(tflow_check_csp2_preload_lt1 tflow_check_csp2_preload_lt2 PROPERTIES
+                             LABELS "program;trace;csp2;v0.11" FIXTURES_REQUIRED csp2_preload_run_dir)
         # The viewer (#286 step 4): pack a real bundle, refuse a non-bundle, parse the script.
         add_test(NAME tileflow_viewer_smoke
             COMMAND ${KPU_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/visualization/tileflow/test_viewer.py

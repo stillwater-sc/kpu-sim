@@ -159,6 +159,7 @@ struct Op {
 inline constexpr std::uint32_t kNoSlot = 0xFFFFFFFFu;   // a residency of a record with no addresses
 
 struct Residency {
+    // Seeded: in its slot from time 0, delivered by no DMA or op (a csp 2 preload, #1057). Held: to the end (reads 0).
     enum : std::uint8_t { Seeded = 1, Held = 2 };
     std::uint32_t tile = 0, station = 0;
     Cycle t0 = 0, t1 = 0;

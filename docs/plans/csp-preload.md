@@ -1,7 +1,7 @@
 # csp 2 Preload: An Input Tile in L3 at Time 0, at Every Level
 
 **Date:** 2026-12-31
-**Status:** In progress. Step 1 (the language, the checks and L-B) in review.
+**Status:** In progress. Step 1 (the language, the checks and L-B): #1059. Step 2 (L-T1 and L-T2) in review.
 **Issue:** #1057
 **Raised by:** the architect, 2026-12-31, reviewing the 2x2 matmul's wavefront animation:
 > So we should have another schedule where we first buffer the A and B tiles in the appropriate

@@ -1,0 +1,37 @@
+// matmul_int8_4_preload.csp: matmul_int8_4.csp with A and B preloaded into L3 (#1057), by hand: no load channel and
+// no loads; the DMA engine only stores C.
+csp 2
+program mm4 machine mesh(1x1) {
+  tensor A[4,4] int8 tile 4x4 in;
+  tensor B[4,4] int8 tile 4x4 in;
+  tensor C[4,4] int32 tile 4x4 out;
+
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+
+  preload A[0,0] to l3[0]:0 reads 1;
+  preload B[0,0] to l3[0]:1 reads 1;
+
+  process dma[0, 0] {
+    store C[0,0] via st;
+  }
+
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}

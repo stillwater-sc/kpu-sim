@@ -46,7 +46,7 @@ const std::vector<const char*>& carried() {
         "matmul_48x48x48_t16.csp", "matmul_6x4x8_t2x2x4.csp", "matmul_7x5x6_t3x2x4.csp",
         "matmul_int8_16_t4_bias_row.csp", "streamed_lowest.csp", "matmul_int8_4.csp", "matmul_int8_8_t4.csp",
         "matmul_int8_nested_acc.csp", "lu_4_t2.csp", "lu_4_t4.csp", "lu_6_t2.csp", "lu_6_t4.csp", "lu_48_t16.csp",
-        "lu_32_t16.csp", "lu_64_t32.csp",
+        "lu_32_t16.csp", "lu_64_t32.csp", "matmul_int8_4_preload.csp",
     };
     return v;
 }

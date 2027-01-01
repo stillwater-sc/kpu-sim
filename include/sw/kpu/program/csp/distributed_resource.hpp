@@ -349,6 +349,7 @@ inline std::vector<LegPath> decompose(const DistributedProgram& p, const TilePro
     for (const MeshProcess& pr : p.processes)
         for (const std::size_t k : pr.actions) owner[k] = pr.id;
     std::map<SlotRef, TileCoord> held;              // what each slot holds, at this point in the order
+    for (const MeshPreload& pl : p.preloads) held[pl.to] = pl.tile;   // from time 0, with no leg (#1057)
     std::map<SlotRef, std::uint32_t> merges_left;   // a result's accumulating calls still to come
 
     // Each element at its operand's width, padded to whole beats, as L-T1 and L-CA size it (#786, #415).
@@ -601,9 +602,6 @@ public:
     }
 
     Summary run(const DistributedProgram& p, const TileProgram& inputs, const std::vector<std::size_t>& executed) {
-        if (!p.preloads.empty())   // #1057 step 2, as L-T1's run says; before decompose, which would read an empty slot
-            throw NotTimed(level_ + ": a preload (" + p.preloads.front().tile.to_string() + " in " + p.preloads.front().to.to_string() +
-                           ") is not timed yet (#1057 step 2)");
         res_.emplace(spec_, p.node_count(), clk_);
         legs_ = decompose(p, inputs, executed, *res_);
         main_.clear();

@@ -14,6 +14,9 @@ translator were deleted with the flat format (M6-4, M6-5); these files are the p
 | `matmul_int8_4.csp`, `matmul_int8_8_t4.csp`, `matmul_int8_nested_acc.csp` | `tests/program/tilecmd/` |
 | `lu_4_t2.csp`, `lu_4_t4.csp`, `lu_6_t2.csp`, `lu_6_t4.csp`, `lu_32_t16.csp`, `lu_48_t16.csp`, `lu_64_t32.csp` | `kpu-csp-gen --algo lu` (the flat generator, now retired), at the trace fixtures' sizes |
 
+`matmul_int8_4_preload.csp` is `matmul_int8_4.csp` with its operands preloaded (#1057): `preload A[0,0] to l3[0]:0
+reads 1;` and B's, no load channel and no loads, so the DMA engine only stores C. Written by hand.
+
 Two files are written by `kpu-csp-gen`, not translated: `matmul_int8_32_t16_l2b1.csp` and
 `matmul_int8_32_t16_l2b2.csp` (#879), the same 2 x 2 x 2-tile int8 gemm with one round of L2 slots and with two.
 The array schedule view's tests run them at L-CA, and each names the command it writes it with.

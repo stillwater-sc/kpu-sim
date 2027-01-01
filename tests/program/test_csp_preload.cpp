@@ -3,8 +3,8 @@
 // csp 2's preload (#1057, docs/plans/csp-preload.md step 1): an input tile in an L3 slot at time 0, as
 // if its Load had finished before the run. It reads and prints back, the structure and the checker
 // refuse a preload that a level could not run as written (P1-P4, D4), L-B computes the values the
-// loaded program computes, and the tile-op trace replays them. L-T1, L-T2 and L-CA refuse it as not
-// run until steps 2 and 3 time and place it.
+// loaded program computes, and the tile-op trace replays them (step 1). L-T1 and L-T2 time it from
+// 0, with no leg, their residencies Seeded (step 2). L-CA refuses it as not run until step 3 places it.
 //
 // Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR.
 //
@@ -23,9 +23,11 @@
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -213,21 +215,107 @@ TEST_CASE("#1057: the checker counts a preload as its slot's write (D4)", "[prog
     CHECK_THAT(violations(csp::lang::parse_distributed(none)), ContainsSubstring("D4 slot l3[0]:1 is read but nothing writes it"));
 }
 
-TEST_CASE("#1057: L-T1, L-T2 and L-CA refuse a preload as not run until steps 2 and 3", "[program][csp][preload]") {
+namespace {
+std::vector<std::uint32_t> words(const std::vector<float>& v) {
+    std::vector<std::uint32_t> w(v.size());
+    std::memcpy(w.data(), v.data(), v.size() * sizeof(float));
+    return w;
+}
+// The L3 slots' holds, by slot: each residency of a preloaded slot is seeded and taken at 0; a loaded one is not.
+void check_holds(const csp::DistributedTransactional& lt, bool preloaded) {
+    std::size_t l3 = 0;
+    for (const auto& h : lt.holds()) {
+        if (h.slot.pool != csp::SlotRef::Pool::L3 || h.slot.slot > 1) continue;   // A's and B's slots
+        ++l3;
+        CAPTURE(h.slot.to_string());
+        CHECK(h.seeded == preloaded);
+        if (preloaded) CHECK(h.t0 == 0);
+    }
+    CHECK(l3 == 2);
+}
+}  // namespace
+
+TEST_CASE("#1057: L-T1 and L-T2 time a preload from 0, with no leg, and keep L-B's values", "[program][csp][preload][lt1]") {
     const csp::DistributedProgram p = csp::lang::parse_distributed(preloaded());
-    const TileProgram in = csp::distributed_inputs(p, 11);
-    csp::DistributedBehavioral lb;
-    lb.run(p, in);
-    const platform::DeploymentSpec spec = platform::read_spec_file(kDeck);
-    csp::DistributedTransactional lt(spec.device_view(0));
-    CHECK_THROWS_AS(lt.run(p, in, lb.executed()), csp::NotTimed);
-    CHECK_THROWS_WITH(lt.run(p, in, lb.executed()), ContainsSubstring("L-T1: a preload (A[0,0] in l3[0]:0) is not timed yet"));
-    csp::DistributedResource lt2(spec.device(0));
-    CHECK_THROWS_AS(lt2.run(p, in, lb.executed()), csp::NotTimed);
-    CHECK_THROWS_WITH(lt2.run(p, in, lb.executed()), ContainsSubstring("L-T2: a preload"));
-    CHECK_THAT(sw::kpu::cycle::unsupported(p, spec.device(0)),
-               ContainsSubstring("a preload (A[0,0] in l3[0]:0) is not placed at L-CA yet"));
-    // The loaded program is still run by each.
     const csp::DistributedProgram ld = csp::lang::parse_distributed(loaded());
-    CHECK(sw::kpu::cycle::unsupported(ld, spec.device(0)).empty());
+    const TileProgram in = csp::distributed_inputs(p, 11);
+    const platform::DeploymentSpec spec = platform::read_spec_file(kDeck);
+    csp::DistributedBehavioral lb, lb_ld;
+    lb.run(p, in);
+    lb_ld.run(ld, in);
+    const std::vector<std::uint32_t> want = words(lb.values().dram().operand("C").values);
+    csp::DistributedTransactional lt(spec.device_view(0)), lt_ld(spec.device_view(0));
+    const auto s = lt.run(p, in, lb.executed());
+    const auto s_ld = lt_ld.run(ld, in, lb_ld.executed());
+    INFO(lt.value_failure());
+    CHECK(lt.value_failure().empty());
+    CHECK(words(lt.values().dram().operand("C").values) == want);
+    // No load leg, and each feed of a preloaded tile may start at 0: its data is there and its slot's credit was never
+    // needed. The loaded program's feeds wait for their loads.
+    std::size_t feeds = 0;
+    for (const auto& r : lt.records()) {
+        CHECK(r.leg != csp::DistributedTransactional::Leg::Load);
+        if (r.leg == csp::DistributedTransactional::Leg::Feed) {
+            ++feeds;
+            CHECK(r.ready == 0);
+        }
+    }
+    CHECK(feeds == 2);
+    for (const auto& r : lt_ld.records())
+        if (r.leg == csp::DistributedTransactional::Leg::Feed) CHECK(r.ready > 0);
+    CHECK(s.makespan < s_ld.makespan);
+    check_holds(lt, true);
+    check_holds(lt_ld, false);
+    // The record: each preloaded slot's residency is Seeded (TF9 accepts it as filled by no DMA), and only those.
+    const record::TileFlowRecord rec = record::build_csp2_record(p, lt, in, spec, 0);
+    std::size_t seeded = 0;
+    for (const record::Residency& r : rec.residency)
+        if (r.flags & record::Residency::Seeded) {
+            ++seeded;
+            CHECK(r.t0 == 0);
+            CHECK(r.slot <= 1);
+        }
+    CHECK(seeded == 2);
+    for (const record::Residency& r : record::build_csp2_record(ld, lt_ld, in, spec, 0).residency)
+        CHECK((r.flags & record::Residency::Seeded) == 0);
+    // Preloads above every channel's slot (CodeRabbit on #1060): the record's L3 holds their slots, so it reads back.
+    {
+        std::string high = preloaded("preload B[0,0] to l3[0]:15 reads 1;");
+        high.replace(high.find("preload A[0,0] to l3[0]:0"), std::string("preload A[0,0] to l3[0]:0").size(), "preload A[0,0] to l3[0]:14");
+        high.replace(high.find("from l3[0]:0 to l2"), std::string("from l3[0]:0 to l2").size(), "from l3[0]:14 to l2");
+        high.replace(high.find("from l3[0]:1 to l2"), std::string("from l3[0]:1 to l2").size(), "from l3[0]:15 to l2");
+        const csp::DistributedProgram ph = csp::lang::parse_distributed(high);
+        csp::DistributedBehavioral lbh;
+        lbh.run(ph, in);
+        csp::DistributedTransactional lth(spec.device_view(0));
+        lth.run(ph, in, lbh.executed());
+        const record::TileFlowRecord rh = record::build_csp2_record(ph, lth, in, spec, 0);
+        const std::string dir = (std::filesystem::temp_directory_path() / "kpu_preload_high_slots_tflow").string();
+        std::filesystem::remove_all(dir);
+        REQUIRE_NOTHROW(record::write_tflow(rh, dir));
+        const record::TileFlowRecord back = record::read_tflow(dir);
+        std::size_t high_slots = 0;
+        for (const record::Residency& r : back.residency) high_slots += r.slot >= 14 && (r.flags & record::Residency::Seeded);
+        CHECK(high_slots == 2);
+        std::filesystem::remove_all(dir);
+    }
+    // L-T2: the same, on its resources.
+    csp::DistributedResource lt2(spec.device(0));
+    lt2.run(p, in, lb.executed());
+    INFO(lt2.value_failure());
+    CHECK(lt2.value_failure().empty());
+    CHECK(words(lt2.values().dram().operand("C").values) == want);
+    for (const auto& r : lt2.records()) CHECK(r.leg != csp::DistributedTransactional::Leg::Load);
+    check_holds(lt2, true);
+    std::size_t seeded2 = 0;
+    for (const record::Residency& r : record::build_csp2_lt2_record(p, lt2, in, spec, 0).residency)
+        seeded2 += (r.flags & record::Residency::Seeded) != 0;
+    CHECK(seeded2 == 2);
+}
+
+TEST_CASE("#1057: L-CA refuses a preload as not run until step 3", "[program][csp][preload]") {
+    const platform::DeploymentSpec spec = platform::read_spec_file(kDeck);
+    CHECK_THAT(sw::kpu::cycle::unsupported(csp::lang::parse_distributed(preloaded()), spec.device(0)),
+               ContainsSubstring("a preload (A[0,0] in l3[0]:0) is not placed at L-CA yet"));
+    CHECK(sw::kpu::cycle::unsupported(csp::lang::parse_distributed(loaded()), spec.device(0)).empty());   // still runs
 }
