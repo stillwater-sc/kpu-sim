@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`kpu-csp-gen --l2-buffers <n>`: any number of rounds of L2 slots, 1 to 64** (it was 1 or 2).
+  - Round k takes slot round k mod n. Each round takes A's, B's and the accumulators' slots, so a
+    sub-block needs n times its slots, and the generator refuses a count the L2 cannot hold. With
+    no `--sub`, the generator picks the largest sub-block that n rounds fit.
+  - A sweep of 1 to 8 rounds on the preloaded 2 x 2 128 x 128 x 1024 matmul, in 64 x 64 tiles
+    (scratch decks with 3n L2 slots), reaches about 32% array utilization at 2 rounds and stays
+    there. The L2 fills slower than the array reads, so more rounds buy nothing. Each B tile costs
+    the BlockMover 196 clocks: 68 to read the tile whole for its transpose, then 128 to write it
+    into L2, for 64 clocks of compute.
+  - Tests: three rounds' slot layout, six refused on a 16-slot L2, bad counts refused, and L-CA at
+    3 and 4 rounds computing L-B's C no slower than 2.
+
 - **`aflow_wavefront.py`: a run's PE-array wavefronts as a video** (`tools/visualization/wavefront/`, relates to #1057).
   - It draws L-CA's `aflow/` record clock by clock. Each PE is coloured by the k meeting in it,
     results moving north are white dots, and the edge strips are the L1 stream buffers. Under
