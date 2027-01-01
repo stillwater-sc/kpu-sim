@@ -488,7 +488,7 @@ def check_preloads(m, T, fail):
         if X["layer"][i] != L["l3"] or X["writer"][i] != NONE64 or X["lane"][i] >= len(lanes):
             continue
         blk = lanes[X["lane"][i]].get("block", "") if isinstance(lanes[X["lane"][i]], dict) else ""
-        mt = L3_BLOCK.search(blk)
+        mt = L3_BLOCK.search(blk) if isinstance(blk, str) else None   # M7 reports a block that is not a string
         key = (int(mt.group(1)) if mt else None, X["slot"][i], X["tile"][i])
         if key not in declared or X["arrive"][i] != 0:
             fail("P1", f"residency {i}: {blk} slot {X['slot'][i]} holds tile {X['tile'][i]} from {X['arrive'][i]} ps, "

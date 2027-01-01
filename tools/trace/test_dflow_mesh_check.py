@@ -299,6 +299,13 @@ def main():
         code, out = run(b)
         if code != 1 or "preload 1's tile 99 is past the record's" not in out:
             failures.append(f"P1 (a preload's tile out of range): exit {code}, {out.strip()[-300:]}")
+        b = Path(tmp) / "preload_block_list"   # a malformed lane block: a report, not a traceback (CodeRabbit, local)
+        shutil.copytree(fixture, b)
+        as_preload(b)
+        patch_manifest(b, lambda m: m["lanes"][5].update(block=[]))
+        code, out = run(b)
+        if code != 1 or "Traceback" in out or "FAIL M7" not in out:
+            failures.append(f"a lane block that is a list: exit {code}, {out.strip()[-300:]}")
         code, out = run(fixture, "--verbose")   # a record without preloads runs P1 over its residencies, and passes
         if code != 0 or "ok   P1" not in out:
             failures.append(f"the fixture, with no preloads, fails P1: exit {code}, {out.strip()[-300:]}")
