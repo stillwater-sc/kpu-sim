@@ -1,0 +1,233 @@
+// ============================================================================
+// tests/program/test_csp_preload.cpp
+// csp 2's preload (#1057, docs/plans/csp-preload.md step 1): an input tile in an L3 slot at time 0, as
+// if its Load had finished before the run. It reads and prints back, the structure and the checker
+// refuse a preload that a level could not run as written (P1-P4, D4), L-B computes the values the
+// loaded program computes, and the tile-op trace replays them. L-T1, L-T2 and L-CA refuse it as not
+// run until steps 2 and 3 time and place it.
+//
+// Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR.
+//
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2024-2026 Stillwater Supercomputing, Inc.
+// ============================================================================
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
+
+#include <sw/kpu/cycle/system/run_distributed.hpp>
+#include <sw/kpu/program/csp/distributed_behavioral.hpp>
+#include <sw/kpu/program/csp/distributed_check.hpp>
+#include <sw/kpu/program/csp/distributed_resource.hpp>
+#include <sw/kpu/program/csp/distributed_tileops.hpp>
+#include <sw/kpu/program/csp/distributed_transactional.hpp>
+#include <sw/kpu/program/csp/lang/distributed_text.hpp>
+#include <sw/kpu/program/platform/deployment_json.hpp>
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace sw::kpu::program;
+namespace csp = sw::kpu::program::csp;
+using Catch::Matchers::ContainsSubstring;
+
+namespace {
+
+const char* kDeck = "tests/program/deploy/kpu_dmm_1x1.json";   // 16 L3 slots a node
+
+// A 4 x 4 int8 matmul on one node: the operands loaded by a DMA engine (tests/program/csp2/matmul_int8_4.csp).
+const std::string kHead = R"(csp 2
+program mm4 machine mesh(1x1) {
+  tensor A[4,4] int8 tile 4x4 in;
+  tensor B[4,4] int8 tile 4x4 in;
+  tensor C[4,4] int32 tile 4x4 out;
+)";
+const std::string kTail = R"(
+  process bm.a[0] {
+    feed A[0,0] from l3[0]:0 to l2[0]:0 reads 1 via fa;
+  }
+  process bm.b[0] {
+    feed B[0,0] from l3[0]:1 to l2[0]:1 reads 1 via fb;
+  }
+  process cf[0] {
+    call gemm(A[0,0] at l2[0]:0, B[0,0] at l2[0]:1) to C[0,0] at l2[0]:2 reads 1 via cc;
+  }
+  process bm.c[0] {
+    drain C[0,0] from l2[0]:2 to l3[0]:2 reads 1 via dc;
+  }
+  process bm.N[0] {
+    push C[0,0] from l3[0]:2 to dma[0, 0] via st;
+  }
+}
+)";
+const std::string kChannels = R"(
+  channel fa : bm.a[0] -> l2[0] slots 0;
+  channel fb : bm.b[0] -> l2[0] slots 1;
+  channel cc : cf[0] -> l2[0] slots 2;
+  channel dc : bm.c[0] -> l3[0] slots 2;
+  channel st : bm.N[0] -> dma[0, 0] credits 2;
+)";
+
+std::string loaded() {
+    return kHead + "  channel ld : dma[0, 0] -> l3[0] slots 0, 1;" + kChannels + R"(
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    load B[0,0] to l3[0]:1 reads 1 via ld;
+    store C[0,0] via st;
+  }
+)" + kTail;
+}
+
+// The same program with A and B preloaded: no load channel and no loads; the engine only stores. `b` is B's preload.
+std::string preloaded(const std::string& b = "preload B[0,0] to l3[0]:1 reads 1;", const std::string& more = "") {
+    return kHead + kChannels + "\n  preload A[0,0] to l3[0]:0 reads 1;\n  " + b + "\n" + more + R"(
+  process dma[0, 0] {
+    store C[0,0] via st;
+  }
+)" + kTail;
+}
+
+std::string structure_error(const std::string& text) {
+    try {
+        (void)csp::lang::parse_distributed(text);
+    } catch (const std::exception& e) {
+        return e.what();
+    }
+    return {};
+}
+
+std::string violations(const csp::DistributedProgram& p) {
+    const platform::DeviceSpecification d = platform::read_spec_file(kDeck).device(0);
+    std::string v;
+    for (const auto& x : csp::check_distributed(p, d)) v += x.rule + " " + x.message + "\n";
+    return v;
+}
+
+// C's words: the values are 32-bit words (an int32 result's bits read as a float can be a NaN), so compared as bits.
+std::vector<std::uint32_t> result(const csp::DistributedProgram& p, const TileProgram& in) {
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const std::vector<float>& v = lb.values().dram().operand("C").values;
+    std::vector<std::uint32_t> w(v.size());
+    std::memcpy(w.data(), v.data(), v.size() * sizeof(float));
+    return w;
+}
+
+}  // namespace
+
+TEST_CASE("#1057: a preload reads, prints back and passes the checker", "[program][csp][preload]") {
+    const csp::DistributedProgram p = csp::lang::parse_distributed(preloaded());
+    REQUIRE(p.preloads.size() == 2);
+    CHECK(p.preloads[0].tile.to_string() == "A[0,0]");
+    CHECK(p.preloads[0].to.to_string() == "l3[0]:0");
+    CHECK(p.preloads[0].reads == 1);
+    CHECK(p.preloads[0].line > 0);
+    const std::string printed = csp::lang::print_distributed(p);
+    CHECK_THAT(printed, ContainsSubstring("  preload A[0,0] to l3[0]:0 reads 1;\n"));
+    CHECK(csp::lang::print_distributed(csp::lang::parse_distributed(printed)) == printed);
+    const std::string v = violations(p);
+    INFO(v);
+    CHECK(v.empty());
+}
+
+TEST_CASE("#1057: L-B computes the preloaded program's values as the loaded program's, and the trace replays them",
+          "[program][csp][preload]") {
+    const csp::DistributedProgram ld = csp::lang::parse_distributed(loaded());
+    const csp::DistributedProgram pl = csp::lang::parse_distributed(preloaded());
+    const TileProgram in = csp::distributed_inputs(ld, 11);
+    const std::vector<std::uint32_t> want = result(ld, in);
+    CHECK(want != std::vector<std::uint32_t>(want.size(), 0u));   // a product, not an unwritten C
+    CHECK(result(pl, in) == want);   // the same computation, so bit for bit
+    // The preloaded tiles are in L3 before the first action, with their DRAM values.
+    csp::ActionValues v;
+    v.reset(pl, in);
+    REQUIRE(v.slots().count(pl.preloads[0].to));
+    CHECK(v.slots().at(pl.preloads[0].to).tile == "A[0,0]");
+    CHECK(v.slots().at(pl.preloads[0].to).value == csp::extract_tile(in.operand("A"), 0, 0));
+    CHECK(v.slots().at(pl.preloads[0].to).reads_left == 1);
+    // A held preload (reads 0) is read and stays to the end, as a held Load's tile does.
+    const csp::DistributedProgram held = csp::lang::parse_distributed(preloaded("preload B[0,0] to l3[0]:1 reads 0;"));
+    CHECK(result(held, in) == want);
+    // The trace: an L3_LOAD per preload, before the first action's ops, and its replay agrees with L-B.
+    const csp::TileOpsCheck tc = csp::check_tileops(pl, in);
+    INFO(tc.bad << tc.no_trace);
+    CHECK(tc.bad.empty());
+    REQUIRE(tc.trace.has_value());
+    REQUIRE(tc.trace->ops().size() >= 2);
+    CHECK(tc.trace->ops()[0].kind == TileOpKind::L3Load);
+    CHECK(tc.trace->ops()[0].outputs.at(0).to_string() == "A[0,0]");
+    CHECK(tc.trace->ops()[1].kind == TileOpKind::L3Load);
+    const csp::TileOpsCheck th = csp::check_tileops(held, in);
+    INFO(th.bad << th.no_trace);
+    REQUIRE(th.trace.has_value());   // replayed, not skipped as a program with no trace
+    CHECK(th.bad.empty());
+}
+
+TEST_CASE("#1057: the structure refuses a preload no level could run as written (P1-P4)", "[program][csp][preload]") {
+    // P1: an input's tile, inside the operand.
+    CHECK_THAT(structure_error(preloaded("preload C[0,0] to l3[0]:1 reads 1;")),
+               ContainsSubstring("C is out, and only an input (in or inout) has values before the run"));
+    CHECK_THAT(structure_error(preloaded("preload B[1,0] to l3[0]:1 reads 1;")), ContainsSubstring("outside B's tiles"));
+    CHECK_THAT(structure_error(preloaded("preload Z[0,0] to l3[0]:1 reads 1;")), ContainsSubstring("Z is not a declared operand"));
+    // P2: an L3 slot on the mesh.
+    CHECK_THAT(structure_error(preloaded("preload B[0,0] to l2[0]:1 reads 1;")),
+               ContainsSubstring("a preload fills an L3 slot, not l2[0]:1"));
+    CHECK_THAT(structure_error(preloaded("preload B[0,0] to l3[1]:1 reads 1;")), ContainsSubstring("l3[1]:1 is off the mesh"));
+    // P3: no channel owns it (its sender would hold its credit from the start), and no other preload names it.
+    CHECK_THAT(structure_error(preloaded("preload B[0,0] to l3[0]:2 reads 1;")),
+               ContainsSubstring("slot l3[0]:2 belongs to channel dc"));
+    CHECK_THAT(structure_error(preloaded("preload B[0,0] to l3[0]:0 reads 1;")), ContainsSubstring("l3[0]:0 is preloaded twice"));
+    // P4 follows: a load into a preloaded slot goes through a channel, which either owns the slot (P3) or does not.
+    const std::string load_into = kHead + "  channel ld : dma[0, 0] -> l3[0] slots 3;" + kChannels +
+                                  "\n  preload A[0,0] to l3[0]:0 reads 1;\n  preload B[0,0] to l3[0]:1 reads 1;\n" + R"(
+  process dma[0, 0] {
+    load A[0,0] to l3[0]:0 reads 1 via ld;
+    store C[0,0] via st;
+  }
+)" + kTail;
+    CHECK_THAT(structure_error(load_into), ContainsSubstring("slot l3[0]:0 is not one of channel ld's"));
+    // A preload built in code, not read: an L3 slot with an L1 station is refused, not taken for another slot.
+    csp::DistributedProgram built = csp::lang::parse_distributed(preloaded());
+    built.preloads[1].to = csp::SlotRef{csp::SlotRef::Pool::L3, 0, 2, csp::SlotRef::Station::A};
+    CHECK_THAT(csp::validate_structure(built), ContainsSubstring("an L3 slot names no L1 station"));
+    // The statement's own syntax: its reads are stated.
+    CHECK_THAT(structure_error(preloaded("preload B[0,0] to l3[0]:1;")), ContainsSubstring("reads"));
+}
+
+TEST_CASE("#1057: the checker counts a preload as its slot's write (D4)", "[program][csp][preload]") {
+    // Within its node's 16 slots.
+    const csp::DistributedProgram far = csp::lang::parse_distributed(preloaded("preload B[0,0] to l3[0]:16 reads 1;"));
+    CHECK_THAT(violations(far), ContainsSubstring("D4 preload B[0,0]: slot l3[0]:16 is outside its 16 slot(s)"));
+    // Its reads are the reads the program makes: two declared and one made is refused, as a Load's would be.
+    const csp::DistributedProgram two = csp::lang::parse_distributed(preloaded("preload B[0,0] to l3[0]:1 reads 2;"));
+    CHECK_THAT(violations(two), ContainsSubstring("declare 2 read(s), and the program makes 1"));
+    // A preload no feed reads: one declared read, none made.
+    const csp::DistributedProgram unread =
+        csp::lang::parse_distributed(preloaded("preload B[0,0] to l3[0]:1 reads 1;", "  preload A[0,0] to l3[0]:5 reads 1;\n"));
+    CHECK_THAT(violations(unread), ContainsSubstring("l3[0]:5"));
+    // Without the preload, the feed reads a slot nothing writes.
+    std::string none = preloaded();
+    none.erase(none.find("  preload B[0,0] to l3[0]:1 reads 1;"), std::string("  preload B[0,0] to l3[0]:1 reads 1;").size());
+    CHECK_THAT(violations(csp::lang::parse_distributed(none)), ContainsSubstring("D4 slot l3[0]:1 is read but nothing writes it"));
+}
+
+TEST_CASE("#1057: L-T1, L-T2 and L-CA refuse a preload as not run until steps 2 and 3", "[program][csp][preload]") {
+    const csp::DistributedProgram p = csp::lang::parse_distributed(preloaded());
+    const TileProgram in = csp::distributed_inputs(p, 11);
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const platform::DeploymentSpec spec = platform::read_spec_file(kDeck);
+    csp::DistributedTransactional lt(spec.device_view(0));
+    CHECK_THROWS_AS(lt.run(p, in, lb.executed()), csp::NotTimed);
+    CHECK_THROWS_WITH(lt.run(p, in, lb.executed()), ContainsSubstring("L-T1: a preload (A[0,0] in l3[0]:0) is not timed yet"));
+    csp::DistributedResource lt2(spec.device(0));
+    CHECK_THROWS_AS(lt2.run(p, in, lb.executed()), csp::NotTimed);
+    CHECK_THROWS_WITH(lt2.run(p, in, lb.executed()), ContainsSubstring("L-T2: a preload"));
+    CHECK_THAT(sw::kpu::cycle::unsupported(p, spec.device(0)),
+               ContainsSubstring("a preload (A[0,0] in l3[0]:0) is not placed at L-CA yet"));
+    // The loaded program is still run by each.
+    const csp::DistributedProgram ld = csp::lang::parse_distributed(loaded());
+    CHECK(sw::kpu::cycle::unsupported(ld, spec.device(0)).empty());
+}

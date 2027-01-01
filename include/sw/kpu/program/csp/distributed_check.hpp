@@ -223,6 +223,11 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
                 fail("D4", "channel " + c.name + ": slot " + std::to_string(s) + " of " + c.destination() + " is outside its " +
                                std::to_string(cap) + " slot(s)");
     }
+    if (l3_bounded)   // a preloaded slot is one of its node's L3 slots too (#1057)
+        for (const MeshPreload& pl : p.preloads)
+            if (pl.to.slot >= l3_per_tile)
+                fail("D4", "preload " + pl.tile.to_string() + ": slot " + pl.to.to_string() + " is outside its " +
+                               std::to_string(l3_per_tile) + " slot(s)");
     // An L1 lane is one of the array's (#962): an A lane per row, a B lane per column, each one vector deep (R elements
     // for an A lane, C for a B lane: cycle/compute/l1_lanes.hpp), so a stream's vector is one L2 row. Unbounded when the
     // device does not declare its array.
@@ -273,6 +278,22 @@ inline std::vector<DistributedViolation> check_distributed(const DistributedProg
     };
     std::map<SlotRef, Demand> slots;
     std::vector<std::pair<std::string, std::size_t>> streams;   // every stream, by its process: its arrangement (below)
+    // A preload is its slot's one write, before the program's first action (#1057): the harness's, not a process's.
+    for (const MeshPreload& pl : p.preloads) {
+        Demand& s = slots[pl.to];
+        ++s.writes;
+        s.placed.insert(pl.tile.to_string());
+        ++s.copies[pl.tile.to_string()];
+        s.writer = "preload";
+        s.by_columns[pl.tile.to_string()].insert(false);
+        if (pl.reads == 0) {
+            s.held = true;
+            s.held_tiles.insert(pl.tile.to_string());
+        } else {
+            s.declared += pl.reads;
+            s.declared_by_tile[pl.tile.to_string()] += pl.reads;
+        }
+    }
     // Writes, in each writing process's own order (a slot has one writer: its channel's sender).
     for (const MeshProcess& pr : p.processes)
         for (std::size_t ai : pr.actions) {

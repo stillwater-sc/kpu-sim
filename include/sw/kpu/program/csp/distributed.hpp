@@ -53,6 +53,10 @@
 //                                               compute: two results through one channel (getrf: the
 //                                               factors and the pivot; docs/plans/lu-at-lca.md, step 3)
 //
+// A DECLARATION, after the channels and before the processes (#1057, docs/plans/csp-preload.md):
+//   preload T to l3[t]:s reads n                the harness: input tile T in slot s at time 0, as if loaded before
+//                                               the run (MeshPreload); no channel, no process, no credit
+//
 // THE L1 STATIONS (#962): a node's compute tile has an A lane per array row, l1[t].a:m, a B lane per column,
 // l1[t].b:m, each holding one vector (cycle/compute/l1_lanes.hpp), and a receiving stream buffer on each edge the
 // array drives: l1[t].north (an output-stationary gemm's results), l1[t].east (an A lane's vector, passed through),
@@ -322,11 +326,27 @@ struct MeshOperand {
     Dim tile_grid_cols() const { return is_vector ? 1 : ceil_div(cols, tile_cols); }
 };
 
+// A tile in an L3 slot before the run starts, as if its Load had finished at time 0 (#1057,
+// docs/plans/csp-preload.md). Harness-only and unphysical: no DRAM read, no channel, no process, no
+// credit. Every level seeds it at reset, before the program's first action:
+//   preload A[0,0] to l3[1]:0 reads 1;
+// Its residency serves `reads` reads (0: held to the end) like a Load's. Its last read frees the slot
+// and credits no producer, so nothing may write the slot again: validate_structure refuses a slot
+// that a channel owns (P3), and every L3 write goes through a channel that owns its slot, so no
+// action can write a preloaded slot (P4).
+struct MeshPreload {
+    TileCoord tile;                     // an `in` or `inout` operand's tile
+    SlotRef to;                         // an L3 slot
+    std::uint32_t reads = 1;            // 0: held to the end
+    int line = 0;                       // the source line, 0 when built in code
+};
+
 struct DistributedProgram {
     std::string name;
     Dim rows = 0, cols = 0;             // the mesh it is written for
     std::vector<MeshOperand> operands;
     std::vector<MeshChannel> channels;
+    std::vector<MeshPreload> preloads;  // the tiles in L3 at time 0 (#1057), each seeded by every level
     std::vector<MeshProcess> processes;
     std::vector<MeshAction> actions;
 
@@ -377,6 +397,29 @@ inline std::string validate_structure(const DistributedProgram& p) {
             const auto [it, fresh] = owner.emplace(r, c.name);
             if (!fresh) return w + ": slot " + r.to_string() + " belongs to channel " + it->second + " already";
         }
+    }
+    // The preloads (#1057): P1 an input's tile, P2 an L3 slot on the mesh, P3 a slot no channel owns and
+    // no other preload names. P4, no action writes a preloaded slot, follows from P3: every L3 write
+    // goes through a channel that owns its slot (below).
+    std::set<SlotRef> preloaded;
+    for (const MeshPreload& pl : p.preloads) {
+        const std::string w = "preload " + pl.tile.to_string() + (pl.line ? ", line " + std::to_string(pl.line) : std::string()) + ": ";
+        const MeshOperand* o = p.operand(pl.tile.operand);
+        if (!o) return w + pl.tile.operand + " is not a declared operand";
+        if (o->io != "in" && o->io != "inout")
+            return w + o->name + " is " + o->io + ", and only an input (in or inout) has values before the run";
+        if (pl.tile.ti >= o->tile_grid_rows() || pl.tile.tj >= o->tile_grid_cols())
+            return w + "the tile is outside " + o->name + "'s tiles";
+        if (pl.to.pool != SlotRef::Pool::L3)
+            return w + "a preload fills an L3 slot, not " + pl.to.to_string() + ": L2 and L1 are filled by the BlockMover and the Streamer";
+        // An L3 slot names no L1 station: one that did would compare unequal to the channels' slot of the same number,
+        // and slip past the owner and twice checks below (CodeRabbit, local review of #1057 step 1).
+        if (pl.to.station != SlotRef::Station::None) return w + "an L3 slot names no L1 station";
+        if (!node_ok(pl.to.node)) return w + pl.to.to_string() + " is off the mesh";
+        if (const auto it = owner.find(pl.to); it != owner.end())
+            return w + "slot " + pl.to.to_string() + " belongs to channel " + it->second +
+                   ", whose sender holds its credit from the start: a preloaded slot belongs to no channel";
+        if (!preloaded.insert(pl.to).second) return w + "slot " + pl.to.to_string() + " is preloaded twice";
     }
     // Every action has exactly one place, in one process: an index listed twice would run twice, and
     // one listed nowhere would never run, while each counts once in the program's action list.

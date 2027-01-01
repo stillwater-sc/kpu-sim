@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **csp 2's `preload`: an input tile in L3 at time 0** (#1057, step 1 of `docs/plans/csp-preload.md`).
+  - `preload A[0,0] to l3[1]:0 reads 1;` is a declaration after the channels. It puts the tile in
+    the slot as if its Load had finished before the run, with no DRAM read, no channel, no process
+    and no credit. It is harness-only: it lets a schedule start with its operands already in L3.
+  - The structure refuses:
+    - a preload of anything but an input's tile (P1);
+    - a preload into anything but an L3 slot on the mesh (P2);
+    - a slot a channel owns, whose sender holds its credit from the start, or a slot preloaded twice (P3).
+    Since every L3 write goes through a channel that owns its slot, no action can write a preloaded slot (P4).
+  - The checker counts the preload as its slot's write: its reads, and the slot within its node's capacity (D4).
+  - L-B seeds it before the first action, from the inputs. The tile-op trace records it as an
+    `L3_LOAD` before the first action's ops, and the replay agrees.
+  - L-T1, L-T2 and L-CA refuse a program with a preload as not run, until steps 2 and 3 time and place it.
+
 ### Removed
 
 - **The `KPUL0` magic and the `--emit-l0*` flags** (#837's compatibility window, now closed).
