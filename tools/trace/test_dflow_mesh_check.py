@@ -108,6 +108,18 @@ def patch_manifest(bundle, f):
     (bundle / "manifest.json").write_text(json.dumps(m))
 
 
+PRELOAD = {"tile": 0, "node": 0, "slot": 0, "reads": 1}
+
+
+def as_preload(b, declare=True, arrive=0):
+    """#1057: G in node 0's L3 slot 0 placed before the run, not loaded: its residency written by no event, from
+    `arrive`, and (with `declare`) the manifest's preload of it."""
+    patch_residency(b, "writer", 0, NONE_ID)
+    patch_residency(b, "arrive", 0, arrive)
+    if declare:
+        patch_manifest(b, lambda m: m.update(preloads=[dict(PRELOAD)]))
+
+
 def as_pass(b):
     """VECTOR 6 a STREAM from L2 into L1, and COMBINE 7 a pass (a STREAM from L1) whose lane is 6's (cause 3)."""
     s = EVENT_KINDS.index("STREAM")
@@ -224,6 +236,16 @@ def main():
         ("R1", lambda b: patch_residency(b, "reader", 2, 5)),                  # L2's reader a move from L3
         ("R1", lambda b: (patch_residency(b, "slot", 3, 0), patch_residency(b, "arrive", 3, 59_999))),
                                                                                # a tick before G frees it
+        # P1 (#1057): the preloads, and the L3 residencies no event wrote.
+        ("P1", lambda b: as_preload(b, declare=False)),                        # placed, and no preload declares it
+        ("P1", lambda b: patch_manifest(b, lambda m: m.update(preloads=[dict(PRELOAD)]))),   # declared, but DMA 0 wrote it
+        ("P1", lambda b: as_preload(b, arrive=4000)),                          # placed, but not from 0
+        ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m.update(preloads="G")))),
+        ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m["preloads"][0].update(tile=99)))),
+        ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m["preloads"][0].update(node=1)))),   # another node's
+        ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m["preloads"][0].update(reads=-1)))),
+        ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m["preloads"][0].update(slot=True)))),
+        ("P1", lambda b: (as_preload(b), patch_manifest(b, lambda m: m["preloads"].append(dict(PRELOAD, tile=1))))),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         for i, (inv, broke) in enumerate(cases):
@@ -263,6 +285,23 @@ def main():
         code, out = run(b, "--verbose")   # C1 ran and passed: its `ok` line, from a run that read the record
         if code not in (0, 1) or "Traceback" in out or "ok   C1" not in out:
             failures.append(f"a pass naming its lane's stream fails C1: exit {code}, {out.strip()[-300:]}")
+        # #1057: a preloaded slot, declared, placed from 0 and written by no event, passes P1.
+        b = Path(tmp) / "preload"
+        shutil.copytree(fixture, b)
+        as_preload(b)
+        code, out = run(b, "--verbose")
+        if "ok   P1" not in out or "FAIL P1" in out or "Traceback" in out:
+            failures.append(f"a declared preload fails P1: exit {code}, {out.strip()[-300:]}")
+        b = Path(tmp) / "preload_tile_range"   # P1 names a preload's tile past the record's, not only its slot's emptiness
+        shutil.copytree(fixture, b)
+        as_preload(b)
+        patch_manifest(b, lambda m: m["preloads"].append(dict(PRELOAD, tile=99, slot=5)))
+        code, out = run(b)
+        if code != 1 or "preload 1's tile 99 is past the record's" not in out:
+            failures.append(f"P1 (a preload's tile out of range): exit {code}, {out.strip()[-300:]}")
+        code, out = run(fixture, "--verbose")   # a record without preloads runs P1 over its residencies, and passes
+        if code != 0 or "ok   P1" not in out:
+            failures.append(f"the fixture, with no preloads, fails P1: exit {code}, {out.strip()[-300:]}")
         # #1023 step 5: a record written before the lane gate (its gates one short) is still version 8's.
         b = Path(tmp) / "before_lane"
         shutil.copytree(fixture, b)

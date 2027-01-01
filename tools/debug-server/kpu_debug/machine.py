@@ -517,6 +517,20 @@ class MachineRun:
             es.sort(key=lambda e: (ev["cycle"][e], ev["end"][e], e))
         self._causes(d, m, tables, ne)
         self._residencies(d, m, tables, ne)
+        self._preloads(d, m)
+
+    def _preloads(self, d, m):
+        """The tiles the harness placed in L3 before the run (#1057, the manifest's optional `preloads`): the set of
+        (node, slot, tile) each declares. dflow_mesh_check.py's P1 checks them against the residencies."""
+        pls = m.get("preloads", [])
+        if not isinstance(pls, list) or any(not isinstance(p, dict) or any(type(p.get(k)) is not int or p[k] < 0
+                                                                              for k in ("tile", "node", "slot", "reads"))
+                                            for p in pls):
+            raise Unreadable(f"{d}: preloads is not a list of {{tile, node, slot, reads}}")
+        nt = len(self.dflow["tile_names"])
+        if any(p["tile"] >= nt for p in pls):
+            raise Unreadable(f"{d}: a preload names a tile past the record's")
+        self.preloads = {(p["node"], p["slot"], p["tile"]) for p in pls}
 
     def _causes(self, d, m, tables, ne):
         """Version 8's causes: each event's edges in (what opened its gates) and out (what it opened). None, with a
@@ -1016,12 +1030,23 @@ class MachineRun:
         held_by = {(x["writer"], x["tile"]) for x in (self.residencies or ()) if self.finished   # event rows
                    if x["layer"] == l2 and x["ready"] != NONE64 and x["reader"] == NONE64 and x["release"] == NONE64}
         data = CAUSE_KINDS.index("data")
+        # The preloaded tiles (#1057): a tile a preload declares whose L3 residency there no event wrote, held from 0.
+        # A read of one out of L3 is where its data starts, as a DMA Load's read of DRAM is: the program put it there.
+        placed = set()
+        for x in self.residencies or ():
+            if x["layer"] == l3 and x["writer"] == NONE64 and x["arrive"] == 0:
+                mt = re.search(r"(?:^|/)l3\[(\d+)\]$", self.dflow["lanes"][x["lane"]])
+                if mt and (int(mt.group(1)), x["slot"], x["tile"]) in self.preloads:
+                    placed.add(x["tile"])
         out, bubbles = [], set()
         for r in results:
             back = self._reach(r, True)
-            # Where the data edges end: an event with none in. Complete only at a DMA Load from DRAM.
+            # Where the data edges end: an event with none in. Complete only at a DMA Load from DRAM, or a read of a
+            # preloaded tile out of L3.
             ends = [x for x in back if not any(self.causes["kind"][c] == data for c in self.cause_in[x])]
-            loads = {x for x in ends if ev["kind"][x] == dma and ev["src"][x] == dram}
+            preloaded = {x for x in ends if ev["src"][x] == l3 and ev["tile"][x] in placed}
+            dma_loads = {x for x in ends if ev["kind"][x] == dma and ev["src"][x] == dram}
+            loads = dma_loads | preloaded
             missing = sorted(set(ends) - loads, key=lambda x: (ev["cycle"][x], x))
             # And every event walked back must descend from an end: a branch that loops with no end (a cycle) reaches
             # none, though another branch's Load ends the walk. Forward from the ends, within the walk; the events no
@@ -1052,7 +1077,8 @@ class MachineRun:
             # Forward, where it stops short: the events its data edges end at, when they reach no L3 write or no Store.
             short = [] if ends_fwd else \
                 by_time(x for x in fwd if not any(self.causes["kind"][c] == data for c in self.cause_out[x]))
-            out.append({"event": self._event(r), "complete": ok, "back_events": len(back),
+            out.append({"event": self._event(r), "complete": ok, "back_events": len(back), "loads": len(dma_loads),
+                        "preloaded": len(preloaded),
                         "missing": [{**self._event(x), "dir": "back"} for x in missing] +
                                    [{**self._event(x), "dir": "fwd"} for x in short],
                         "stored": is_stored, "held": held, "reaches_l3": reaches_l3, "reaches_dram": reaches_dram,

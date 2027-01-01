@@ -38,6 +38,10 @@ bundle cannot be read: the contract of the other checkers.
                         than it is ready, and is ready no later than its release; a slot of a lane holds one tile at a
                         time (a residency held to the end is the slot's last); its writer wrote into its layer, with
                         its tile, and its reader read from its layer
+    P1  preloads        (manifest `preloads`, #1057) a list of {tile, node, slot, reads}, each an unsigned integer, its
+                        tile in range, no slot twice; with residencies, each preload's L3 slot holds its tile from 0,
+                        written by no event (the harness placed it), and every L3 residency no event wrote is a
+                        declared preload's
 """
 
 import argparse
@@ -450,7 +454,49 @@ def check(m, T, structure=OMITTED):
         check_causes(m, T, fail)
         if m.get("residencies"):
             check_residencies(m, T, fail)
+    if m.get("version") == 8 and (m.get("residencies") or "preloads" in m):
+        check_preloads(m, T, fail)
     return bad, count
+
+
+L3_BLOCK = re.compile(r"(?:^|/)l3\[(\d+)\]$")
+
+
+def check_preloads(m, T, fail):
+    """P1: the tiles the harness placed in L3 before the run (#1057), and the residencies that say so."""
+    pls = m.get("preloads", [])
+    if not isinstance(pls, list):
+        fail("P1", f"preloads is {pls!r}, not a list")
+        return
+    nt, declared = T["tiles"]["rows"], set()
+    for i, p in enumerate(pls):
+        keys = ("tile", "node", "slot", "reads")
+        if not isinstance(p, dict) or any(type(p.get(k)) is not int or p.get(k) < 0 for k in keys):
+            fail("P1", f"preload {i} is {p!r}, not {{tile, node, slot, reads}} of unsigned integers")
+            continue
+        if p["tile"] >= nt:
+            fail("P1", f"preload {i}'s tile {p['tile']} is past the record's {nt}")
+            continue
+        if (p["node"], p["slot"]) in {(n, s) for (n, s, _) in declared}:
+            fail("P1", f"preload {i} names l3[{p['node']}]:{p['slot']}, which another preload names")
+        declared.add((p["node"], p["slot"], p["tile"]))
+    if not m.get("residencies") or not isinstance(m.get("lanes"), list):
+        return
+    X, lanes = T["residencies"], m["lanes"]
+    placed = set()
+    for i in range(X["rows"]):
+        if X["layer"][i] != L["l3"] or X["writer"][i] != NONE64 or X["lane"][i] >= len(lanes):
+            continue
+        blk = lanes[X["lane"][i]].get("block", "") if isinstance(lanes[X["lane"][i]], dict) else ""
+        mt = L3_BLOCK.search(blk)
+        key = (int(mt.group(1)) if mt else None, X["slot"][i], X["tile"][i])
+        if key not in declared or X["arrive"][i] != 0:
+            fail("P1", f"residency {i}: {blk} slot {X['slot'][i]} holds tile {X['tile'][i]} from {X['arrive'][i]} ps, "
+                       f"written by no event, and no preload declares it there from 0")
+            continue
+        placed.add(key)
+    for (n, s, t) in sorted(declared - placed):
+        fail("P1", f"the preload of tile {t} into l3[{n}]:{s} has no residency there from 0 written by no event")
 
 
 def check_residencies(m, T, fail):
@@ -570,10 +616,12 @@ def main(argv=None):
     else:
         print(f"{args.bundle}: a mesh program's record, {T['steps']['rows']} steps, {T['events']['rows']} events, "
               f"{len(m['lanes']) if isinstance(m.get('lanes'), list) else 0} lanes")
-        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7", "E8", "C1", "R1"):
+        for inv in ("M7", "E1", "E2", "E3", "T", "E5", "E6", "E7", "E8", "C1", "R1", "P1"):
             if inv in count:
                 print(f"  FAIL {inv}: {count[inv]} violation(s)")
-            elif args.verbose and (inv != "E6" or structure is not OMITTED) and (inv != "R1" or (m.get("version") == 8 and m.get("residencies") is True)):
+            elif args.verbose and (inv != "E6" or structure is not OMITTED) and \
+                    (inv != "R1" or (m.get("version") == 8 and m.get("residencies") is True)) and \
+                    (inv != "P1" or (m.get("version") == 8 and (m.get("residencies") is True or "preloads" in m))):
                 print(f"  ok   {inv}")
         for inv, msg in bad:
             print(f"    {inv}: {msg}")

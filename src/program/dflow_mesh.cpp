@@ -51,6 +51,8 @@ void validate(const L2R& r) {
     // which a writer emits whatever a record declares (CodeRabbit on #968).
     const std::size_t kinds = std::min(r.declared_step_kinds.value_or(dflow7_step_kinds().size()), dflow7_step_kinds().size());
     const std::size_t procs = std::min(r.declared_processes.value_or(dflow7_processes().size()), dflow7_processes().size());
+    for (const auto& pl : r.preloads)   // #1057
+        if (pl.tile >= r.tiles.size()) bad("a preload of tile " + std::to_string(pl.tile));
     for (const auto& s : r.steps) {
         if (s.kind >= kinds || s.process >= procs) bad("a step's kind or process");
         if (s.tile != L2R::kNone32 && s.tile >= r.tiles.size()) bad("a step of tile " + std::to_string(s.tile));
@@ -171,6 +173,11 @@ void write_dflow_mesh(const L2R& r, const std::string& dir) {
     m["lanes"] = lanes;
     m["structure"] = r.structure_digest.empty() ? json(nullptr) : json{{"digest", r.structure_digest}};
     m["causes"] = r.causes_recorded;
+    if (!r.preloads.empty()) {   // #1057: optional, so a record without preloads is byte for byte what it was
+        json pls = json::array();
+        for (const auto& pl : r.preloads) pls.push_back({{"tile", pl.tile}, {"node", pl.node}, {"slot", pl.slot}, {"reads", pl.reads}});
+        m["preloads"] = pls;
+    }
     m["cause_kinds"] = dflow8_cause_kinds();
     m["gates"] = dflow8_gates();
 
@@ -483,6 +490,21 @@ L2R read_dflow_mesh(const std::string& dir) {
                 for (std::size_t i = 0; i < n; ++i)
                     r.residencies.push_back({lane[i], slot[i], tile[i], layer[i], arrive[i], ready[i], release[i], writer[i],
                                              reader[i]});
+            }
+        }
+        if (m.contains("preloads")) {   // #1057
+            const json& pls = m.at("preloads");
+            if (!pls.is_array()) throw RecordError("record: " + dir + ": `preloads` is not a list");
+            for (const json& x : pls) {
+                if (!x.is_object()) throw RecordError("record: " + dir + ": a preload is not an object");
+                DflowMeshRecord::Preload pl;
+                for (const auto& [k, f] : {std::pair<const char*, std::uint32_t*>{"tile", &pl.tile}, {"node", &pl.node},
+                                           {"slot", &pl.slot}, {"reads", &pl.reads}}) {
+                    if (!x.contains(k) || !x.at(k).is_number_unsigned() || x.at(k).get<std::uint64_t>() > 0xFFFFFFFFull)
+                        throw RecordError("record: " + dir + ": a preload's `" + k + "` is not a 32-bit unsigned integer");
+                    *f = static_cast<std::uint32_t>(x.at(k).get<std::uint64_t>());
+                }
+                r.preloads.push_back(pl);
             }
         }
         if (m.contains("values") && !m.at("values").is_null()) {

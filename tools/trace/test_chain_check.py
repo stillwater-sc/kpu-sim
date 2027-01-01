@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """chain_check.py's own tests (#1023 step 5): real ladder records, each copy broken one way, and the exit it must give.
 
-Usage: python3 test_chain_check.py <ladder runs dir>   (ladder_records writes it: m7_pass_collect and m7a_collect)
+Usage: python3 test_chain_check.py <ladder runs dir> [<preload run dir>]
+    (ladder_records writes the first: m7_pass_collect and m7a_collect; the second is a run of
+    tests/program/csp2/matmul_int8_4_preload.csp, whose chain starts at its preloaded tiles, #1057)
 """
 
 import json
@@ -58,6 +60,36 @@ def drop_causes(d, keep):
     rows = [i for i in range(len(cols["from"])) if keep(m, {k: v[i] for k, v in cols.items()})]
     write(d, "causes", {k: [v[i] for i in rows] for k, v in cols.items()}, m)
     return len(cols["from"]) - len(rows)
+
+
+def preload_cases(pre, copy, expect, failures):
+    """#1057: a chain is complete at a read of a tile the program preloaded, and only there: declared in the manifest,
+    and its L3 residency written by no event, from 0."""
+    expect("the preloaded run as recorded", pre, 0, "--results", "1", "--verbose", says="2 read(s) of preloaded tiles")
+    d = copy(pre, "preload_undeclared")   # the slots still placed, and nothing says why
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    m.pop("preloads")
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    expect("the preloaded run without its preloads", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_late")   # A's slot filled at 1000 ps by no event: not a preload's
+    cols, m = table(d, "residencies")
+    a = next(i for i in range(len(cols["writer"])) if cols["writer"][i] == NONE64 and cols["layer"][i] == 1)
+    cols["arrive"][a] = 1000
+    cols["ready"][a] = max(cols["ready"][a], 1000)
+    cols["release"][a] = max(cols["release"][a], 1000)
+    write(d, "residencies", cols, m)
+    expect("a preloaded slot filled after 0", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_other_slot")   # declared in a slot other than the one that holds it
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    for p in m["preloads"]:
+        p["slot"] += 8
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    expect("preloads declared in other slots", d, 1, says="not a DMA Load or a preloaded tile")
+    d = copy(pre, "preload_malformed")
+    m = json.loads((dflow(d) / "manifest.json").read_text())
+    m["preloads"][0]["tile"] = -1
+    (dflow(d) / "manifest.json").write_text(json.dumps(m))
+    expect("a malformed preload", d, 2, says="preloads is not a list")
 
 
 def main():
@@ -139,6 +171,8 @@ def main():
                 failures.append(f"--json on M7: exit {got}, {out[-300:]}")
         except ValueError as e:
             failures.append(f"--json is not a report: {e}: {out[-300:]}")
+        if len(sys.argv) > 2:
+            preload_cases(Path(sys.argv[2]), copy, expect, failures)
     for f in failures:
         print(f"FAIL {f}")
     print("OK" if not failures else "FAILED")
