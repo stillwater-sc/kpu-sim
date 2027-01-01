@@ -5,7 +5,8 @@ Chain checker (#1023 step 5; docs/plans/station-view-and-dependency-flows.md §3
 Checks a machine run's dependency chains, from the causes L-CA recorded (`causes.bin` in the run's `dflow/`), and
 lists its bubbles. A result is a DRAIN or COMBINE into L2: the Combiner's write of a command's result. Its chain is
 complete when
-    back      every operand reaches DRAM: the data edges, walked back from the result, end only at DMA Loads;
+    back      every operand reaches DRAM: the data edges, walked back from the result, end only at DMA Loads, or at
+              reads of a tile the program preloaded into L3 (#1057), which no event delivered;
     forward   the result reaches its tile's write into L3, and its DMA Store when the program stores the tile; or the
               program holds it to the end in L2 (`reads 0`: the run finished, no drain or store step of its tile,
               and its L2 residency of that tile has no reader).
@@ -75,7 +76,7 @@ def report(c, results=None):
         fwd = [_name(e) for e in r["missing"] if e["dir"] == "fwd"]
         why = []
         if back:
-            why.append("back, its data stops at " + ", ".join(back) + ", not a DMA Load")
+            why.append("back, its data stops at " + ", ".join(back) + ", not a DMA Load or a preloaded tile")
         if fwd:
             to = "its DMA Store" if r["stored"] and r["reaches_l3"] else "an L3 write of its tile"
             why.append("forward, it stops at " + ", ".join(fwd) + f", short of {to}")
@@ -118,7 +119,10 @@ def main(argv=None):
         for r in c["results"]:
             if r["complete"]:
                 end = "held in L2" if r.get("held") else "stored to DRAM" if r["reaches_dram"] else "written to L3"
-                print(f"  ok   {_name(r['event'])}: {r['back_events']} events back to DRAM; {end}")
+                to = "DRAM" if not r.get("preloaded") else \
+                    f"DRAM and {r['preloaded']} read(s) of preloaded tiles" if r.get("loads") else \
+                    f"{r['preloaded']} read(s) of preloaded tiles"
+                print(f"  ok   {_name(r['event'])}: {r['back_events']} events back to {to}; {end}")
         for b in bubbles:
             print(f"  bubble {b['event']}: waited {b['cost_ps']} ps on its {b['gate']} gate ({b['kind']}"
                   + (f", opened by event {b['by']}" if b.get("by") is not None else "") + ") with its data ready")

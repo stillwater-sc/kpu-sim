@@ -183,6 +183,13 @@ struct DflowMeshRecord {
     // Each slot residency (version 8, #1023 step 4b): a level that records them sets `residencies_recorded` (L-CA).
     bool residencies_recorded = false;
     std::vector<Residency> residencies;
+    // The program's preloads (#1057): each tile the harness placed in an L3 slot before the run, which no event
+    // delivered. The manifest's optional `preloads`, written only when there are any, so a record without them reads
+    // as one that has none. A chain whose data starts at a preloaded tile's L3 slot is complete there.
+    struct Preload {
+        std::uint32_t tile = 0, node = 0, slot = 0, reads = 0;
+    };
+    std::vector<Preload> preloads;
     // The version the bundle was read at (a reader's; a writer writes kDflowMeshVersion).
     std::uint32_t version = kDflowMeshVersion;
     // How many processes and step kinds the record's own lists name: read_dflow_mesh's, from its manifest, so a record

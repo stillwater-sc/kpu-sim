@@ -4,7 +4,7 @@
 // if its Load had finished before the run. It reads and prints back, the structure and the checker
 // refuse a preload that a level could not run as written (P1-P4, D4), L-B computes the values the
 // loaded program computes, and the tile-op trace replays them (step 1). L-T1 and L-T2 time it from
-// 0, with no leg, their residencies Seeded (step 2). L-CA refuses it as not run until step 3 places it.
+// 0, with no leg, their residencies Seeded (step 2). L-CA places it in its slot before the run (step 3).
 //
 // Paths are relative to the project root; WORKING_DIRECTORY is CMAKE_SOURCE_DIR.
 //
@@ -23,6 +23,8 @@
 #include <sw/kpu/program/csp/distributed_transactional.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
+#include <sw/kpu/program/csp/distributed_record.hpp>
+#include <sw/kpu/program/record/dflow_mesh.hpp>
 #include <sw/kpu/program/record/tile_flow_record.hpp>
 
 #include <cstdint>
@@ -313,9 +315,75 @@ TEST_CASE("#1057: L-T1 and L-T2 time a preload from 0, with no leg, and keep L-B
     CHECK(seeded2 == 2);
 }
 
-TEST_CASE("#1057: L-CA refuses a preload as not run until step 3", "[program][csp][preload]") {
-    const platform::DeploymentSpec spec = platform::read_spec_file(kDeck);
-    CHECK_THAT(sw::kpu::cycle::unsupported(csp::lang::parse_distributed(preloaded()), spec.device(0)),
-               ContainsSubstring("a preload (A[0,0] in l3[0]:0) is not placed at L-CA yet"));
-    CHECK(sw::kpu::cycle::unsupported(csp::lang::parse_distributed(loaded()), spec.device(0)).empty());   // still runs
+TEST_CASE("#1057: the .dflow record declares each preload, and refuses one of a tile it does not hold",
+          "[program][csp][preload][record]") {
+    const csp::DistributedProgram p = csp::lang::parse_distributed(preloaded());
+    const TileProgram in = csp::distributed_inputs(p, 11);
+    record::DflowMeshRecord r = csp::behavioral_dflow(p, in, "test");
+    REQUIRE(r.preloads.size() == 2);
+    CHECK(r.preloads[0].node == 0);
+    CHECK(r.preloads[0].slot == 0);
+    CHECK(r.preloads[1].slot == 1);
+    CHECK(r.preloads[0].reads == 1);
+    CHECK(r.preloads[0].tile < r.tiles.size());
+    const std::string dir = (std::filesystem::temp_directory_path() / "kpu_preload_dflow").string();
+    std::filesystem::remove_all(dir);
+    record::write_dflow_mesh(r, dir);
+    const record::DflowMeshRecord back = record::read_dflow_mesh(dir);
+    REQUIRE(back.preloads.size() == 2);
+    CHECK(back.preloads[1].tile == r.preloads[1].tile);
+    CHECK(back.preloads[1].slot == 1);
+    // A record without preloads writes no key, as before (#1057: optional).
+    const record::DflowMeshRecord none = csp::behavioral_dflow(csp::lang::parse_distributed(loaded()), in, "test");
+    CHECK(none.preloads.empty());
+    r.preloads[0].tile = static_cast<std::uint32_t>(r.tiles.size());   // past the record's tiles
+    std::filesystem::remove_all(dir);
+    CHECK_THROWS_WITH(record::write_dflow_mesh(r, dir), ContainsSubstring("a preload of tile"));
+    std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("#1057: L-CA places a preload before the run, and its values are L-B's", "[program][csp][preload][lca]") {
+    const platform::DeviceSpecification d = platform::read_spec_file(kDeck).device(0);
+    const csp::DistributedProgram p = csp::lang::parse_distributed(preloaded());
+    const csp::DistributedProgram ld = csp::lang::parse_distributed(loaded());
+    CHECK(sw::kpu::cycle::unsupported(p, d).empty());
+    const TileProgram in = csp::distributed_inputs(p, 11);
+    // The plan lists each preload with the tag its feed names and a DMA load's padded bytes: 4 x 4 int8, one 64-byte beat.
+    csp::DistributedBehavioral lb;
+    lb.run(p, in);
+    const sw::kpu::cycle::DistributedPlan plan = sw::kpu::cycle::plan_distributed(p, d, lb.executed());
+    REQUIRE(plan.preloads.size() == 2);
+    CHECK(plan.preloads[0].tile.to_string() == "A[0,0]");
+    CHECK(plan.preloads[0].slot == 0);
+    CHECK(plan.preloads[0].bytes == 64);
+    CHECK(plan.layout.key.at("A[0,0]") == plan.preloads[0].key);
+    // Planned directly, without validate_structure: a preload of an operand the program does not declare is refused,
+    // not read as a null operand's bytes (CodeRabbit on #1061).
+    csp::DistributedProgram undeclared = p;
+    undeclared.preloads[0].tile.operand = "Z";
+    CHECK_THROWS_AS(sw::kpu::cycle::plan_distributed(undeclared, d, lb.executed()), sw::kpu::cycle::DistributedUnsupported);
+    // Every tile the machine left in L3, L2 and DRAM is L-B's, bit for bit, and the run is shorter than the loaded one's.
+    const sw::kpu::cycle::DistributedRun r = sw::kpu::cycle::run_distributed(p, d, in);
+    INFO(r.failure);
+    CHECK(r.ok);
+    CHECK(r.finished);
+    CHECK(r.mismatches.empty());
+    const sw::kpu::cycle::DistributedRun rl = sw::kpu::cycle::run_distributed(ld, d, in);
+    REQUIRE(rl.ok);
+    CHECK(r.time < rl.time);
+    // Each preloaded slot holds what a DMA load of the tile would have written: its 16 bytes padded to a 64-byte beat,
+    // the size the loaded program's slot holds (a beat shorter would move in one beat too, so only this sees it).
+    std::vector<std::uint32_t> placed;
+    sw::kpu::cycle::DistributedHooks at_start;
+    at_start.before = [&](sw::kpu::cycle::DmmMachine& m) {
+        for (std::uint32_t s : {0u, 1u}) placed.push_back(m.node(0).l3().tile_bytes(s));
+    };
+    (void)sw::kpu::cycle::run_distributed(p, d, in, {}, 10'000'000'000, &at_start);
+    CHECK(placed == std::vector<std::uint32_t>{64, 64});
+    CHECK(sw::kpu::cycle::DistributedLayout::tile_bytes(*ld.operand("A"), {"A", 0, 0}) == 64);   // a load's size
+    // A held preload (reads 0) stays in its slot to the end, as L-B leaves it.
+    const csp::DistributedProgram held = csp::lang::parse_distributed(preloaded("preload B[0,0] to l3[0]:1 reads 0;"));
+    const sw::kpu::cycle::DistributedRun rh = sw::kpu::cycle::run_distributed(held, d, in);
+    INFO(rh.failure);
+    CHECK(rh.ok);
 }

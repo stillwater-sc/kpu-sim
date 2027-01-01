@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **L-CA runs a csp 2 preload, and the records and checks accept it** (#1057, step 3 of `docs/plans/csp-preload.md`).
+  - The plan lists each preload with the tag its feeds name. The run places each tile in its L3
+    slot with `MeshSlots::place`, after the machine is built and before the recorders attach. The
+    slot holds its elements padded to the 64-byte beat, as a DMA load would have written it: ready
+    at 0, written by no event, its last read returning no credit.
+  - On the 4 x 4 int8 matmul, L-CA runs in 131 cycles against 148 loaded, and every tile it leaves
+    in L3, L2 and DRAM matches L-B's.
+  - The `.dflow` manifest lists the program's preloads (`preloads`: tile, node, slot, reads). The
+    key is written only when there are preloads, so other records are unchanged.
+  - `dflow_mesh_check`'s new P1: each preload's L3 slot holds its tile from 0, written by no event.
+    Every L3 residency no event wrote must be a declared preload's.
+  - The chain rule (the debug server's `chains`, and `chain_check.py`) completes a chain at a read
+    of a declared preload, as at a DMA Load. Each result reports its DMA-load and preload ends.
+  - `kpu_run_csp2_preload_run_dir` now runs L-CA too, and ctest checks its `.dflow`, chains and `.mflow`.
+
 - **L-T1 and L-T2 time a csp 2 preload** (#1057, step 2 of `docs/plans/csp-preload.md`).
   - Each preloaded slot holds its tile from time 0, ready and taken at 0, with no leg. A feed of
     it may start at once, and the values applied in the timed order match L-B's.
@@ -16,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     it as filled by no DMA, and refuses the record without the flag.
   - `tests/program/csp2/matmul_int8_4_preload.csp` is the preloaded 4 x 4 int8 matmul. `kpu-run
     --run-dir` runs it at L-T1 and L-T2, and `tflow_check` checks both records.
-  - L-CA still refuses a preload as not run, until step 3.
+  - L-CA refused a preload as not run until step 3.
 
 - **csp 2's `preload`: an input tile in L3 at time 0** (#1057, step 1 of `docs/plans/csp-preload.md`).
   - `preload A[0,0] to l3[1]:0 reads 1;` is a declaration after the channels. It puts the tile in
