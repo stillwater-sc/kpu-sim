@@ -13,7 +13,7 @@ record is the reference, not a hand-written imitation of an RTL record. Decided 
 | Deployment | `tests/program/deploy/kpu_dmm_1x1_pe4.json`: one node, a 4 × 4 int8 array, output-stationary, 4-byte L2 rows and 8 L2 banks |
 | Run | `kpu-run --level cycle-accurate --aflow on`: 1098 KPU clocks, every tile L-B's |
 | Checks | `aflow_check.py` and `dflow_check.py` pass |
-| Producer | `kpu-run 0.10.0-dev131+79a4b7c3` (#998's merge) |
+| Producer | `kpu-run 0.10.0-dev178+5067d402`, re-recorded for the BlockMover's second tile buffer: its Moves read the next tile from L3 while they write L2, so A[0,1]'s rows land up to 36 ns sooner and command 4 fires 4 ns sooner; the clocks stay 1098 |
 
 The 4 × 4 tiles fill the 4 × 4 array. Its L2 row is its side of int8 operands, 4 bytes, a sixteenth of the
 64-byte beat: the BlockMover writes it one row a mover clock (#993). The first record, before #993, ran the

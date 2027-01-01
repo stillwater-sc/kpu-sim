@@ -64,6 +64,11 @@ On the 64 x 64 int8 array (#941: the L2 row is the array's side of its operands,
 64 elements is one vector and one row, so the operand tile is 16 rows again, and the rung takes 644 clocks: the
 fills no longer wait. The t16 rungs keep their clocks, 499 and 1936. The paragraphs above are the 16 x 16 history.
 
+With the BlockMover's second tile buffer (`include/sw/kpu/cycle/compute/block_mover.hpp`), a mover reads the next
+Move's tile from L3 while it writes the current one's rows into L2, so a Move no longer waits for the one before it to
+end before its L3 read starts. Rung 1 takes 496 clocks, not 499, and l2acc 1891, not 1936. The k64 rung keeps 644.
+Every rung keeps L-B's values.
+
 The L2's bank placement, measured on the rungs (#891 step 4; `docs/plans/result-path.md` §3.4;
 `test_cycle_l2_bank_placement` pins the numbers). Every L2 slot starts at bank 0 today: slot s's row k is in bank
 k mod 4. The other placement starts slot s at bank s mod 4. The values are L-B's both ways. Bank conflicts are L2
@@ -71,18 +76,18 @@ clocks a request waited for its bank's port; write waits are KPU clocks a whole 
 
 | program | base bank | KPU clocks | bank conflicts (banks 0-3) | of them, result rows | Combiner write waits |
 |---|---|---|---|---|---|
-| rung 1 (`32x16x32_t16_pe16`) | 0 | 499 | 19 (5 3 4 7) | 16 | 15 |
-| | s mod 4 | 496 | 19 (8 3 3 5) | 15 | 10 |
+| rung 1 (`32x16x32_t16_pe16`) | 0 | 496 | 18 (4 3 4 7) | 16 | 15 |
+| | s mod 4 | 491 | 20 (9 2 5 4) | 15 | 10 |
 | rung 2, k64 | 0 | 644 | 1 (0 1 0 0) | 0 | 0 |
 | | s mod 4 | 644 | 1 (1 0 0 0) | 0 | 0 |
-| rung 2, l2acc | 0 | 1936 | 117 (54 20 22 21) | 16 | 15 |
-| | s mod 4 | 1927 | 119 (27 25 30 37) | 15 | 10 |
+| rung 2, l2acc | 0 | 1891 | 95 (37 14 29 15) | 16 | 15 |
+| | s mod 4 | 1916 | 110 (25 22 31 32) | 15 | 10 |
 
-On l2acc, the base-0 conflicts are mostly the BlockMover's writes (72), and bank 0 holds 54 of the 117. The skew
+On l2acc, the base-0 conflicts are mostly the BlockMover's writes (52), and bank 0 holds 37 of the 95. The skew
 spreads them over the banks, but the total does not fall. The result rows' conflicts barely move (16 to 15): two
 tiles' rows reach the L2 at up to one a KPU clock, which is the L2's whole write capacity (4 banks, 1 write port
-each, at 250 MHz). Whichever bank a row goes to, it meets another write there. The skew gains 3 clocks on rung 1
-and 9 on l2acc (0.5%), so the measurement does not ask for a placement change. The cost that remains is the write
+each, at 250 MHz). Whichever bank a row goes to, it meets another write there. The skew gains 5 clocks on rung 1
+and loses 25 on l2acc (1.3%), so the measurement does not ask for a placement change. The cost that remains is the write
 capacity at the interleave's peak, which the plan keeps fixed (decision 3).
 
 On k64 (one vector an L2 row): at base 0, 48 of the 54 are the Writebacks' reads, 50 of all waiting for bank 0, and

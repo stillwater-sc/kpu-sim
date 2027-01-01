@@ -115,12 +115,15 @@ TEST_CASE("result drain: kpu_dmm_1x1's Combiner, measured past the pre-run refus
     }
     std::cout << over_refused << " refused case(s) would have run\n";
     CHECK(over_refused == 0);   // on this deck, the refusal is exact for these cases
-    // The first sequence that faults is #1018's: 128 cubed, K's tile 64, column 0's north FIFO at cycle 1450.
+    // The first sequence that faults: 64 x 128 x 128, K's tile 64, column 0's north FIFO at cycle 898. It was #1018's
+    // 128 cubed at 1450 until the BlockMover's second tile buffer fed the array sooner: its two C tiles' first calls end
+    // 160 clocks apart, an even gap past the drain rule's window, both in phase 0. The refusal's same-phase replay
+    // refuses it (combiner.hpp).
     REQUIRE(first_fault != nullptr);
-    CHECK(first_fault->first.m == 128);
+    CHECK(first_fault->first.m == 64);
     CHECK(first_fault->first.n == 128);
     CHECK(first_fault->first.tile_k == 64);
-    CHECK(first_fault->second.clocks == 1450);
+    CHECK(first_fault->second.clocks == 898);
     CHECK_THAT(first_fault->second.failure, ContainsSubstring("column 0's north FIFO overflows its 64 results"));
 }
 
@@ -131,6 +134,21 @@ TEST_CASE("result drain: the pre-run refusal stays on by default (#1025)", "[cyc
     g.tile_k = 64;
     const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
     CHECK_THROWS_AS(run_distributed(p, d, dist::distributed_inputs(p, 7)), DistributedUnsupported);
+}
+
+TEST_CASE("result drain: the refusal replays each reduction in the phase of the one before it, not only the fastest",
+          "[cycle][dmm][drain]") {
+    // 64 x 128 x 128 with K's tile 64: at the fastest, the second C tile's first call would end 112 clocks after the
+    // first's, an even gap in the drain rule's window, so it ends a clock later in the other phase and nothing
+    // overflows. The machine ends it 160 clocks after, past the window and in the same phase, and column 0's phase-0
+    // FIFO overflows (the case above). The same-phase replay refuses it; the fastest alone does not.
+    const DeviceSpecification d = deck("kpu_dmm_1x1.json");
+    dist::gen::DistributedGemm g{64, 128, 128, 64};
+    g.tile_k = 64;
+    const dist::DistributedProgram p = dist::gen::generate_distributed_gemm(g, d);
+    const std::string why = receiver_refusal(p, d);
+    CHECK_THAT(why, ContainsSubstring("column 0's phase-0 north FIFO"));
+    CHECK_THAT(why, ContainsSubstring("with each tile in the phase of the one before it"));
 }
 
 TEST_CASE("result drain: a run reports every node's Combiner (#1025)", "[cycle][dmm][drain]") {

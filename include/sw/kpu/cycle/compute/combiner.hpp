@@ -940,7 +940,9 @@ struct ResultDrain {
 //   - the crossing is link.hpp's, its synchronizers included, and the L2 takes its rows in order at each edge of its own
 //     while the head row's bank has a write port left (l2.hpp's try_write). Where the L2's edges fall among the
 //     array's clocks is the run's, not the commands': every alignment is replayed.
-// A FIFO that holds more than its depth is refused. Other writers of the L2's banks (the BlockMovers' moves), the
+// Each alignment is replayed twice: at the fastest, and with every reduction in the phase of the one before it, at the
+// earliest clock the drain rule then allows (the fastest schedule is not the worst; `same`, below). A FIFO that holds
+// more than its depth is refused. Other writers of the L2's banks (the BlockMovers' moves), the
 // L3's and DRAM's delays only slow the machine down, so a program can still fault mid-run; that fault stays the guard.
 // Refusing a program that runs is allowed, as for receiver_refusal: the replay is the fastest the rules allow.
 inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const ResultDrain& d,
@@ -988,7 +990,12 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
         std::uint32_t written = 0;  // rows (an array tile) or L2 rows (a vector tile) written
         [[nodiscard]] std::uint32_t total() const { return array ? rows : rows * span; }
     };
-    const auto replay = [&](std::int64_t offset) -> std::string {
+    // `same`: every reduction ends in the phase of the one before it, at the earliest clock the drain rule allows (an
+    // even gap, so 2h or more while that one drains). The fastest schedule is not the worst: a tile whose fastest end
+    // falls in the drain rule's window slips a clock into the other phase's FIFO, while a fill or an L3 read a little
+    // later ends it past the window in the same phase, behind the tile before it (the BlockMover's second tile buffer
+    // showed it: 64 x 128 x 128 with K's tile 64 on kpu_dmm_1x1). So the replay runs both ways.
+    const auto replay = [&](std::int64_t offset, bool same) -> std::string {
         const std::int64_t origin = -offset;   // an L2 edge
         std::vector<Tile> ts;
         ts.reserve(n);
@@ -1004,6 +1011,7 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
         std::size_t merges_open = 0;               // merge tiles fired and not yet written
         std::int64_t staged = kNever;              // the clock the next merge's partial can be staged
         std::array<std::int64_t, 2> held{0, 0};    // column 0's words, each phase
+        std::optional<std::int64_t> last_end;      // the last reduction's end (`same`: each after it in its phase)
         std::size_t done = 0, arriving = 0;
         std::deque<std::pair<std::int64_t, std::uint32_t>> pushed;   // the crossing's rows: the clock pushed, the bank
         std::deque<std::int64_t> returning;                           // the clocks the taken rows' credits are back
@@ -1041,13 +1049,16 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
                     can = staged != kNever && now >= staged;
                 }
                 const std::int64_t e = now + std::int64_t(c.k);
-                if (can && reduction_end(c))
+                if (can && reduction_end(c)) {
                     for (const Draining& r : draining) {
                         const std::int64_t g = e - r.end;
                         if (g >= 2 && g <= 2 * r.rows - 2 && g % 2 == 0) can = false;
                     }
+                    if (same && last_end && (e - *last_end) % 2 != 0) can = false;
+                }
                 if (can) {
                     if (reduction_end(c)) {
+                        last_end = e;
                         std::erase_if(draining, [&](const Draining& r) { return e - r.end > 2 * r.rows - 2; });
                         draining.push_back(Draining{e, std::int64_t(c.a.lanes)});
                     }
@@ -1081,7 +1092,8 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
                            " north FIFO, which holds " + std::to_string(d.fifo_depth) + ": its rows come faster than the "
                            "L2 takes them: a result row is " + std::to_string(t.span) + " L2 rows, and the L2 takes " +
                            std::to_string(per_l2_clock) + " rows an L2 clock, " + rate(per_clock) +
-                           " a clock of the array's, so the rows of the tiles before it are still held (#1018)";
+                           " a clock of the array's, so the rows of the tiles before it are still held (#1018)" +
+                           (same ? "; with each tile in the phase of the one before it, as a later fire can put it" : "");
                 }
             }
             // The Combiner writes a row: the oldest tile's that can go.
@@ -1125,8 +1137,9 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
         }
         return {};
     };
-    for (std::int64_t offset = 0; offset < P; ++offset)
-        if (std::string why = replay(offset); !why.empty()) return why;
+    for (const bool same : {false, true})
+        for (std::int64_t offset = 0; offset < P; ++offset)
+            if (std::string why = replay(offset, same); !why.empty()) return why;
     return {};
 }
 

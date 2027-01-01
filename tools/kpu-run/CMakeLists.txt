@@ -133,9 +133,10 @@ if(KPU_BUILD_TESTS)
     # bit, which changes what steers and not when, so each keeps its values (L-B's) and its clocks
     # (tests/program/csp2/README.md). They ran on a 16 x 16 int8 array until #941 made the L2 row the array's side of
     # its operands; they run on the 64 x 64 int8 deck, where the k64 rung's lanes of 64 elements are one L2 row each,
-    # not four padded rows of 16: 931 -> 644 clocks. The other two keep theirs.
-    foreach(_rung "matmul_int8_32x16x32_t16_pe16@499" "matmul_int8_32x64x32_k64_pe16@644"
-                  "matmul_int8_32x64x32_t16_pe16_l2acc@1936")
+    # not four padded rows of 16: 931 -> 644 clocks. The other two keep theirs. The BlockMover's second tile buffer
+    # reads the next Move's tile while one writes L2: rung 1 499 -> 496, l2acc 1936 -> 1891; k64 keeps 644.
+    foreach(_rung "matmul_int8_32x16x32_t16_pe16@496" "matmul_int8_32x64x32_k64_pe16@644"
+                  "matmul_int8_32x64x32_t16_pe16_l2acc@1891")
         string(REPLACE "@" ";" _r "${_rung}")
         list(GET _r 0 _file)
         list(GET _r 1 _clocks)
@@ -455,7 +456,8 @@ if(KPU_BUILD_TESTS)
         add_test(NAME aflow_check_bias_row
             COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py ${_aflow_run}/aflow --summary)
         add_test(NAME aflow_check_selftest
-            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_check.py ${_aflow_run}/aflow)
+            COMMAND ${KPU_RUN_PYTHON3} ${CMAKE_SOURCE_DIR}/tools/trace/test_aflow_check.py ${_aflow_run}/aflow
+                    ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_merge/aflow)   # _aflow_merge, set below
         # A sequence of tiles through lanes as deep as the array (docs/plans/block-algebra-programs.md §3.1, aflow
         # version 5): rung 2's k64 commands each consume 4 tiles on a 16 x 16 array, one vector a tile into each lane,
         # each one L2 read, and the record holds each vector as a row of its own; aflow_check.py follows each element
@@ -636,7 +638,10 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(aflow_wavefront_render PROPERTIES FIXTURES_REQUIRED aflow_run_dir SKIP_RETURN_CODE 77
                              LABELS "program;driver;cycle;dmm;aflow;viewer")
         set_tests_properties(kpu_run_aflow_run_dir_check kpu_run_aflow_run_dir_check_selftest aflow_check_bias_row
-                             aflow_check_selftest aflow_array_view PROPERTIES FIXTURES_REQUIRED aflow_run_dir
+                             aflow_array_view PROPERTIES FIXTURES_REQUIRED aflow_run_dir
+                             LABELS "program;driver;cycle;dmm;aflow")
+        # Its A23 case needs a clock with every read port of a bank taken, one by a merge's partial: the merge run's.
+        set_tests_properties(aflow_check_selftest PROPERTIES FIXTURES_REQUIRED "aflow_run_dir;aflow_merge"
                              LABELS "program;driver;cycle;dmm;aflow")
         # The self-test runs the whole checker on a broken copy of the record about 80 times: some 105 s here, twice
         # that on the Windows runner, against CTest's default 300 s.

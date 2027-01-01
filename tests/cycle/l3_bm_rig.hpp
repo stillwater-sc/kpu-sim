@@ -34,6 +34,7 @@ struct L3BmRig {
         std::uint32_t l3_slots = 4, l3_slot_bytes = 1024, l3_banks = 4;
         L2::Config l2{4, 16, 4, 64, 4, 2, 1};
         std::uint32_t bus_bytes = 64;   // the mover's beat: the L3 tile's
+        std::uint32_t tile_buffers = 2; // the mover's: 2 reads the next dense Move's tile ahead
     };
 
     Simulator sim;
@@ -54,7 +55,8 @@ struct L3BmRig {
           dma(sim.add<DmaEngine>("dma", kpu, DmaEngine::Config{o.l3_slots, o.l3_slot_bytes, 8, 4}, l3p)),
           l3(sim.add<L3Tile>("l3", kpu, L3Tile::Config{o.l3_slots, o.l3_slot_bytes, o.l3_banks}, l3p)),
           bm(sim.add<BlockMover>("bm", kpu,
-                                 BlockMover::Config{o.l2.slots, o.l2.rows_per_slot, o.l2.row_bytes, o.bus_bytes, 2, 8}, l2p)),
+                                 BlockMover::Config{o.l2.slots, o.l2.rows_per_slot, o.l2.row_bytes, o.bus_bytes, 2, 8, 0,
+                                                    o.tile_buffers}, l2p)),
           l2(sim.add<L2>("l2", l2d, o.l2, l2p)) {
         auto& requests = sim.crossing<DramRequest>("dma->lpddr5", dma, channel, 4);
         auto& responses = sim.crossing<DramResponse>("lpddr5->dma", channel, dma, 4);

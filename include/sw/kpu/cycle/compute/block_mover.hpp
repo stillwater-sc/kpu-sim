@@ -37,6 +37,17 @@
 //     tile_cols elements into the tile buffer, and writes the buffer to L3 one beat a clock, each
 //     beat as soon as its bytes are in, the last padded with zeros to the 64-byte beat.
 //
+// TWO TILE BUFFERS (tile_buffers = 2, the default). A dense Move's tile has to be in whole before a column row can
+// go (B's transpose), and each Move's L3 request waits for the Move before it to end, so with one buffer every B tile
+// cost its whole L3 read (a beat a clock) on top of its L2 writes. With two, once the head Move's tile is all in, the
+// next action, when it is a dense Move too (not permuted), asks L3 for its tile and takes the beats into the second
+// buffer while the head writes its rows. Only the L2 writes wait for the slot's credit: the read fills the mover's own
+// buffer, and the L3 serves it only once its slot holds that tile READY (the tag match). A Move read ahead starts then,
+// with its L3 request: its span's order gate is the head, whose tile is all in; its first beat is its data gate, and
+// the slot's credit, spent when it becomes the head, a gate of its L2 writes. So two Moves of a port can overlap, one
+// reading L3 while the other writes L2, and the L3 slot's credit names the Move that read it. tile_buffers = 1 is the
+// mover before this: one Move at a time.
+//
 // A PERMUTED MOVE (LU's laswp, docs/plans/lu-at-lca.md step 4b): a DenseRows Move with a pivot asks L3 for the
 // pivot first (tile_rows int32 entries, one or more beats), then for the tile. Once the pivot is in, the mover
 // knows each lane's source row: the rows in order, with row d swapped with row P[d] for d = 0, 1, ... in turn.
@@ -90,6 +101,7 @@ public:
         std::uint32_t row_buffers = 2;     // rows assembled or held at once
         std::uint32_t read_window = 8;     // a Writeback's rows requested from L2, not yet sent on to L3
         std::uint32_t port = 0;            // its L2 port (#618): it runs the Moves and Writebacks naming it
+        std::uint32_t tile_buffers = 2;    // 2: the next dense Move's tile is read from L3 while this one writes L2
     };
 
     BlockMover(std::string name, Domain& d, Config cfg, const L2Program& program)
@@ -99,10 +111,10 @@ public:
         // strided one moves a row by beats, so it needs the wide row (checked per action below).
         if (cfg.slots == 0 || cfg.rows_per_slot == 0 || cfg.row_bytes == 0 || cfg.bus_bytes == 0 ||
             (cfg.row_bytes % cfg.bus_bytes != 0 && cfg.bus_bytes % cfg.row_bytes != 0) || cfg.row_buffers == 0 ||
-            cfg.read_window == 0)
+            cfg.read_window == 0 || cfg.tile_buffers == 0 || cfg.tile_buffers > 2)
             throw std::invalid_argument("cycle::BlockMover " + this->name() +
-                                        ": slots, rows, row buffers and the read window must be positive, and a row "
-                                        "whole beats of the bus or dividing one");
+                                        ": slots, rows, row buffers and the read window must be positive, a row "
+                                        "whole beats of the bus or dividing one, and the tile buffers 1 or 2");
         validate_l2_program(program, cfg.slots, cfg.rows_per_slot, cfg.row_bytes, "cycle::BlockMover " + this->name());
         for (std::size_t i = 0; i < program.size(); ++i) {
             const L2Action& a = program[i];
@@ -196,11 +208,14 @@ public:
         bool moved = false;
         std::optional<Stall> wait;
         const auto waiting = [&](Stall s) { if (!wait) wait = s; };
+        prefetch(now, moved);   // the second tile buffer: L3 reads ahead of the L2 slot's credit
+        std::optional<Cause> order;
 
         if (!started_) {
             if (a.action.kind == L2Action::Kind::Move) {
                 if (!held_[a.action.slot]) {
-                    counters().stall(Stall::NoCredit);   // the slot's credit: its last tile not yet released
+                    // the slot's credit: its last tile not yet released (the mover busy if it read ahead)
+                    moved ? counters().busy() : counters().stall(Stall::NoCredit);
                     return;
                 }
                 held_[a.action.slot] = false;
@@ -217,16 +232,22 @@ public:
                 l3_held_[s3] = false;
             }
             started_ = true;
-            counters().accept();
-            spans_.push_back({a.ticket, a.action.kind, a.action.tile, now, std::nullopt, {}});
+            if (!head_spanned_) counters().accept();   // a Move read ahead was accepted with its L3 request
             // Its gates (cause.hpp): the previous item on this port, and the slot credit it spent. A Writeback's data
-            // gate is its first row back from L2 (note_data).
-            Span& sp = spans_.back();
-            if (spans_.size() > 1)
-                sp.causes.push_back({CauseKind::Order, Gate::Order, self(spans_.size() - 2),
-                                     domain().edge(*spans_[spans_.size() - 2].completed + 1)});
-            else
-                sp.causes.push_back({CauseKind::Order, Gate::Order, {}, domain().edge(0)});
+            // gate is its first row back from L2 (note_data). A Move read ahead has its span already, from its L3
+            // request (prefetch): only its credit is new.
+            if (!head_spanned_) {
+                if (!spans_.empty())
+                    order = Cause{CauseKind::Order, Gate::Order, self(spans_.size() - 1),
+                                  domain().edge(*spans_.back().completed + 1)};
+                else
+                    order = Cause{CauseKind::Order, Gate::Order, {}, domain().edge(0)};
+                spans_.push_back({a.ticket, a.action.kind, a.action.tile, now, std::nullopt, {*order}});
+                head_span_ = spans_.size() - 1;
+                head_spanned_ = true;
+                order.reset();
+            }
+            Span& sp = spans_[head_span_];
             if (a.action.kind == L2Action::Kind::Move) {
                 const auto& [by, at] = credit_[a.action.slot];
                 sp.causes.push_back({CauseKind::Credit, Gate::Credit, by, at});
@@ -247,7 +268,7 @@ public:
                                                                          : done_ == a.action.rows && tile_.size() == a.action.dense_bytes();
         if (finished) {
             counters().complete();
-            spans_.back().completed = now;
+            spans_[head_span_].completed = now;
             ++head_;
             started_ = false;
             requested_ = done_ = 0;
@@ -256,6 +277,14 @@ public:
             tile_.clear();
             pivot_.clear();
             source_.clear();
+            head_spanned_ = false;
+            if (next_requested_) {   // the next Move's tile, read ahead: its buffer and span become the head's
+                tile_.swap(next_tile_);
+                head_span_ = next_span_;
+                head_spanned_ = true;
+                requested_ = 1;      // its one request is made
+                next_requested_ = false;
+            }
             moved = true;
         }
         if (moved) counters().busy();
@@ -280,6 +309,9 @@ public:
     [[nodiscard]] const std::vector<Span>& spans() const { return spans_; }
 
     void check(Cycle now) const override {
+        if (next_tile_.size() > std::size_t(config_.rows_per_slot) * config_.row_bytes || (!next_requested_ && !next_tile_.empty()))
+            throw std::logic_error(where(now) + ": " + std::to_string(next_tile_.size()) +
+                                   " bytes in the second tile buffer" + (next_requested_ ? "" : ", with no read ahead"));
         if (tile_.size() > std::size_t(config_.rows_per_slot) * config_.row_bytes)
             throw std::logic_error(where(now) + ": " + std::to_string(tile_.size()) + " bytes in a tile buffer of " +
                                    std::to_string(config_.rows_per_slot * config_.row_bytes));
@@ -300,10 +332,12 @@ public:
         const L2Action& a = actions_[head_].action;
         std::string d = std::string(to_string(a.kind)) + " " + std::to_string(head_ + 1) + " of " +
                         std::to_string(actions_.size()) + " (slot " + std::to_string(a.slot) + ", " + a.tile.to_string();
-        if (!started_) d += ": waiting for the slot's credit";
+        if (!started_) d += ": waiting for the slot's credit" + std::string(requested_ ? ", its tile read ahead" : "");
         else d += ": " + std::to_string(done_) + " of " + std::to_string(a.rows) + " rows done, " +
                   std::to_string(requested_) + " requested";
-        d += "); credits held:";
+        d += ")";
+        if (next_requested_) d += "; the next Move's tile read ahead, " + std::to_string(next_tile_.size()) + " bytes in";
+        d += "; credits held:";
         for (std::uint32_t s = 0; s < config_.slots; ++s)
             if (held_[s]) d += " " + std::to_string(s);
         return d;
@@ -439,6 +473,61 @@ private:
             } else {
                 waiting(Stall::NoCredit);
             }
+        }
+    }
+
+    // A Move the second tile buffer reads ahead: dense, whole tile, one request (not permuted).
+    [[nodiscard]] static bool reads_ahead(const L2Action& a) {
+        return a.kind == L2Action::Kind::Move && a.layout != L2Action::Layout::Strided && !a.pivot_address;
+    }
+    // One L3 beat of a dense Move's tile into `buf`, checked as move_dense checks it.
+    void take_beat(Cycle now, const L2Action& a, std::vector<std::uint8_t>& buf, std::size_t span) {
+        const Beat& b = l3_data_->peek(now);
+        const std::uint64_t want = a.l3_address + buf.size();
+        if (b.tag != 0 || b.address != want || b.bytes.size() != config_.bus_bytes || buf.size() + b.bytes.size() > a.dense_bytes())
+            throw std::logic_error(where(now) + ": a beat from L3 at " + std::to_string(b.address) + " (" +
+                                   std::to_string(b.bytes.size()) + " bytes), expected " + std::to_string(config_.bus_bytes) +
+                                   " bytes at " + std::to_string(want) + " of the dense tile " + a.tile.to_string() +
+                                   ", read ahead");
+        const Beat beat = l3_data_->pop(now);
+        note_l3_data(now, beat, span);
+        buf.insert(buf.end(), beat.bytes.begin(), beat.bytes.end());
+    }
+    // The second tile buffer (above): the head Move's tile, read ahead and still arriving before its slot's credit;
+    // else, once the head's tile is all in, the next Move's request and its beats.
+    void prefetch(Cycle now, bool& moved) {
+        if (config_.tile_buffers < 2) return;
+        const L2Action& h = actions_[head_].action;
+        if (!reads_ahead(h)) return;
+        if (!started_ && requested_) {   // the head was read ahead: its beats come before its credit
+            if (tile_.size() < h.dense_bytes() && l3_data_->can_pop(now)) {
+                take_beat(now, h, tile_, head_span_);
+                moved = true;
+            }
+            if (tile_.size() < h.dense_bytes()) return;
+        }
+        if (requested_ == 0 || tile_.size() < h.dense_bytes() || head_ + 1 >= actions_.size()) return;
+        const L2Action& nx = actions_[head_ + 1].action;
+        if (!reads_ahead(nx)) return;
+        if (!next_requested_) {
+            if (l3_reads_->can_push(now)) {
+                // The next Move starts here, with its L3 request: its order gate is the head, whose tile is all in
+                // (the second buffer's turn); its L2 slot's credit is a gate of its writes, spent when it is the head.
+                const Action& na = actions_[head_ + 1];
+                spans_.push_back({na.ticket, nx.kind, nx.tile, now, std::nullopt,
+                                  {Cause{CauseKind::Order, Gate::Order, self(head_span_), domain().edge(now)}}});
+                next_span_ = spans_.size() - 1;
+                counters().accept();   // held from its request: two Moves in the mover while they overlap
+                l3_reads_->push(now, L3RowRead{++id_, nx.l3_address, static_cast<std::uint32_t>(nx.dense_bytes()), 0,
+                                               self(next_span_)});
+                next_requested_ = true;
+                moved = true;
+            }
+            return;
+        }
+        if (next_tile_.size() < nx.dense_bytes() && l3_data_->can_pop(now)) {
+            take_beat(now, nx, next_tile_, next_span_);
+            moved = true;
         }
     }
 
@@ -616,20 +705,20 @@ private:
 
     // This port's item `span` (cause.hpp); its current one by default.
     [[nodiscard]] EventRef self(std::optional<std::size_t> span = std::nullopt) const {
-        return {EventRef::Unit::Mover, config_.port, static_cast<std::uint32_t>(span ? *span : spans_.size() - 1)};
+        return {EventRef::Unit::Mover, config_.port, static_cast<std::uint32_t>(span ? *span : head_span_)};
     }
     // A Move's first beat of its tile from L3: its data gate, opened by the item that filled the slot, when the slot
     // became READY (#1023 step 3c; a beat that names none, the single-tile system's, at its arrival). A permuted Move's
     // pivot, read first from a slot of its own, is not its data gate: the tile supplies the rows it writes (CodeRabbit
     // on #1030). One data gate an event, so the pivot's producer is not recorded.
-    void note_l3_data(Cycle now, const Beat& b) {
-        Span& sp = spans_.back();
+    void note_l3_data(Cycle now, const Beat& b, std::optional<std::size_t> span = std::nullopt) {
+        Span& sp = spans_.at(span.value_or(head_span_));
         if (std::none_of(sp.causes.begin(), sp.causes.end(), [](const Cause& c) { return c.gate == Gate::Data; }))
             sp.causes.push_back({CauseKind::Data, Gate::Data, b.by, b.by ? b.at : domain().edge(now)});
     }
     // A Writeback's first row back from L2: its data gate, opened by the slot's writer.
     void note_data(Cycle now, const L2RowData& d) {
-        Span& sp = spans_.back();
+        Span& sp = spans_.at(head_span_);
         if (std::none_of(sp.causes.begin(), sp.causes.end(), [](const Cause& c) { return c.gate == Gate::Data; }))
             sp.causes.push_back({CauseKind::Data, Gate::Data, d.by, domain().edge(now)});
     }
@@ -646,6 +735,10 @@ private:
         sent_ = 0;
         rows_.clear();
         tile_.clear();
+        next_tile_.clear();
+        next_requested_ = false;
+        head_span_ = next_span_ = 0;
+        head_spanned_ = false;
         pivot_.clear();
         source_.clear();
         id_ = 0;
@@ -664,6 +757,10 @@ private:
     std::uint32_t requested_ = 0, done_ = 0;
     std::deque<Row> rows_;
     std::vector<std::uint8_t> tile_;   // a dense transfer's tile buffer
+    std::vector<std::uint8_t> next_tile_;   // the second: the next dense Move's tile, read ahead
+    bool next_requested_ = false;           // the next Move's L3 request is made
+    std::size_t head_span_ = 0, next_span_ = 0;   // the head Move's span, and the next one's once it is read ahead
+    bool head_spanned_ = false;                   // the head has its span (from its start, or its read ahead)
     std::vector<std::uint8_t> pivot_;  // a permuted Move's pivot, as it arrives
     std::vector<std::uint32_t> source_;   // a permuted Move's lanes: the tile row each takes (once the pivot is in)
     std::uint32_t sent_ = 0;           // a dense Writeback's bytes written out to L3
