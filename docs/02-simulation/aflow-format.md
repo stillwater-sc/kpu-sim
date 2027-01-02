@@ -542,6 +542,15 @@ On a version-6 record it checks the banks (A20-A23):
 - **A23:** in the clock an access last waited, its bank's ports of its kind were all taken: a Streamer read's by
   Streamer reads only, a result write's by result writes only (they go first).
 
+On an L2 in bank groups (the manifest's `group` and `slot_groups`; Design B of `docs/plans/l2-bank-architecture.md`),
+it checks two more, the plan's §3.4 bar (A30-A31). They are named as checked only when every node's L2 is grouped:
+an L2 without groups has nothing for them to hold.
+- **A30:** each gemm's A slot and B slot, as its manifest entry names them, are in different bank groups. The run
+  refuses such a program before it starts (`l2_bank_refusal`); A30 checks the record says the same.
+- **A31:** every Streamer read and every BlockMover fill (a Move's write) is served in the L2 clock it was
+  requested in. The operand path never waits for a bank. The result path's reads (a partial, a Writeback) may
+  queue at their group's banks, and are not held to it.
+
 On a version-7 record it checks the slots (A24-A25):
 - **A24:** every operation is one of the six, of a slot of the L2, from the state its slot's last operation left it
   in (FREE at the start), naming the tile its acquire named; and every bank access is of a slot holding its tile in

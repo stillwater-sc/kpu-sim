@@ -716,7 +716,8 @@ if(KPU_BUILD_TESTS)
         # The L2's bank groups (docs/plans/l2-bank-architecture.md, Design B): the two-round rung on the 16-bank deck of
         # two-port macros, A, B and C each in groups of their own. Its values are L-B's, and its record's accesses are
         # each in its slot's group's bank (A22, from the manifest's group and slot_groups) within one read and one write
-        # a bank a clock (A20). A program whose A and B share a group is refused before it runs.
+        # a bank a clock (A20), each gemm's A and B in different groups (A30), and no Streamer read or fill waiting for a
+        # bank (A31). A program whose A and B share a group is refused before it runs.
         set(_run ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_l2_groups)
         add_test(NAME kpu_run_aflow_l2_groups
             COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
@@ -727,7 +728,7 @@ if(KPU_BUILD_TESTS)
         add_test(NAME aflow_check_l2_groups
             COMMAND ${CMAKE_COMMAND} -DCMD=${KPU_RUN_PYTHON3}
                 -DARGS=${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py$<SEMICOLON>${_run}/aflow$<SEMICOLON>--summary
-                -DEXPECT_CODE=0 -DMUST_MATCH=A20.A21.A22.*on.16.banks.*PASS
+                -DEXPECT_CODE=0 -DMUST_MATCH=A20.A21.A22.*A29.A30.A31.*on.16.banks.*PASS
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(aflow_check_l2_groups PROPERTIES FIXTURES_REQUIRED aflow_l2_groups)
         add_test(NAME kpu_run_l2_groups_refused
