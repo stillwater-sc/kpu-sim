@@ -330,7 +330,8 @@ TEST_CASE("L2 bank groups: the generator places A, B and the results in their gr
     struct Case {
         const char* name;
         gen::DistributedGemm g;
-        Cycle clocks;
+        Cycle clocks, plain;                  // in groups; on the 2R1W deck, written for it
+        std::uint64_t writeback, partial;     // the conflicts in groups, by who waited (all of them)
     };
     const auto gemm = [](std::uint32_t m, std::uint32_t n, std::uint32_t k, std::uint32_t tile, std::uint32_t tile_k, int bufs) {
         gen::DistributedGemm g;
@@ -342,9 +343,9 @@ TEST_CASE("L2 bank groups: the generator places A, B and the results in their gr
         g.l2_buffers = bufs;
         return g;
     };
-    for (const Case& c : {Case{"4 t4", gemm(4, 4, 4, 4, 0, 1), 144}, Case{"32 t16 l2b1", gemm(32, 32, 32, 16, 0, 1), 824},
-                          Case{"32 t16 l2b2", gemm(32, 32, 32, 16, 0, 2), 591},
-                          Case{"k64", gemm(32, 32, 64, 16, 64, 1), 624}, Case{"l2acc", gemm(32, 32, 64, 16, 0, 1), 1911}}) {
+    for (const Case& c : {Case{"4 t4", gemm(4, 4, 4, 4, 0, 1), 144, 148, 0, 0}, Case{"32 t16 l2b1", gemm(32, 32, 32, 16, 0, 1), 824, 867, 4, 12},
+                          Case{"32 t16 l2b2", gemm(32, 32, 32, 16, 0, 2), 591, 667, 4, 0},
+                          Case{"k64", gemm(32, 32, 64, 16, 64, 1), 624, 624, 4, 0}, Case{"l2acc", gemm(32, 32, 64, 16, 0, 1), 1911, 1896, 4, 36}}) {
         CAPTURE(c.name);
         const dist::DistributedProgram p = gen::generate_distributed_gemm(c.g, deck("kpu_dmm_1x1_l2b.json"));
         CHECK(receiver_refusal(p, deck("kpu_dmm_1x1_l2b.json")).empty());
@@ -356,6 +357,13 @@ TEST_CASE("L2 bank groups: the generator places A, B and the results in their gr
         CHECK(b.waited[static_cast<std::size_t>(L2::Waiter::StreamerRead)] == 0);
         CHECK(b.waited[static_cast<std::size_t>(L2::Waiter::MoverWrite)] == 0);
         CHECK(b.crossed == 0);   // no stream waits for another's access: each is in a group of its own
+        CHECK(b.waited[static_cast<std::size_t>(L2::Waiter::WritebackRead)] == c.writeback);
+        CHECK(b.waited[static_cast<std::size_t>(L2::Waiter::PartialRead)] == c.partial);
+        CHECK(b.stalls == c.writeback + c.partial);   // no other client waited
+        const DistributedRun a = measure(gen::generate_distributed_gemm(c.g, deck("kpu_dmm_1x1.json")), "kpu_dmm_1x1.json").run;
+        REQUIRE(a.ok);
+        CHECK(a.mismatches.empty());
+        CHECK(a.kpu_cycles == c.plain);
         // Each L2 channel's slots in its operand's group; the accumulators alternating C0 and C1.
         const DeviceSpecification l2b = deck("kpu_dmm_1x1_l2b.json");
         const std::vector<std::uint32_t>& groups = l2b.cluster->compute_tile.l2.sram->slot_groups;
@@ -375,7 +383,8 @@ TEST_CASE("L2 bank groups: the generator places A, B and the results in their gr
                                  "kpu_dmm_1x1_l2b.json");
     REQUIRE(old.run.ok);
     std::cout << "l2acc, C in slots 4-7 in order: " << old.run.kpu_cycles << " clocks, bank conflicts " << conflicts(old) << "\n";
-    CHECK(old.crossed > 0);
+    CHECK(old.crossed == 12);
+    CHECK(old.stalls == 61);
     CHECK(old.run.kpu_cycles == 1944);
 }
 
