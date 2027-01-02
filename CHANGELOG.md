@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The L2 in bank groups of two-port macros (Design B of `docs/plans/l2-bank-architecture.md`, steps 2 and 3).**
+  - The deck's `cluster.compute_tile.l2.sram` `{macro: "1r1w", group, slot_groups}` builds the L2 from two-port
+    banks, one read and one write a bank a clock, with each slot in one group of `group` banks. Slot s's row k is
+    in bank g·G + k mod G, at index p·(rows / G) + k / G. The validator refuses a map the L2 cannot build. A deck
+    without the field keeps the 2R1W banks and the slot-major interleave.
+  - `l2_bank_of` is the map's one source, used by the L2, the drain refusal's replay and the aflow record. The
+    record's manifest carries `group` and `slot_groups`, and aflow_check.py's A22 checks each access against them.
+  - The schedule's rates are a group's: each operand's reads and fill get a group's ports of their own.
+  - `l2_bank_refusal` refuses, before anything runs, a program whose A and B share a group that cannot serve both.
+  - `kpu_dmm_1x1_l2b.json` has 16 banks in groups A, B, C0 and C1. On it, the Streamer's reads and the fills never
+    wait for a bank on the rungs. The two-round t16 rung runs in 591 clocks, not 667, and l2acc in 1944, not 1896,
+    until the allocation places a merge's tiles in C0 and C1 alternately (tests/program/csp2/README.md).
 - **Each BlockMover's crossings into and out of the L2 are deep enough for their round trip, so a mover fills a
   row a clock.**
   - A beat is seen at the L2's second edge after its push, and its credit is back two array clocks after the pop:

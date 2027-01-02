@@ -70,6 +70,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -1307,9 +1308,12 @@ inline DistributedPlan plan_distributed(const dist::DistributedProgram& source, 
 // the L2 is the node's result_link, and its L2 takes banks x write ports rows a clock of its own.
 inline ResultDrain result_drain(const program::platform::DeviceSpecification& d, std::uint32_t node, const DmmOptions& o) {
     const NodeConfig c = NodeConfig::from(d, node);
-    return ResultDrain{c.fabric_cols, c.l2.row_bytes,      c.result_link,       c.l2.banks,
-                       c.l2.write_ports, c.l2.rows_per_slot, o.l2_ghz / o.kpu_ghz, o.l2_bank_skew,
-                       c.l2.read_ports};
+    ResultDrain r{c.fabric_cols, c.l2.row_bytes,      c.result_link,       c.l2.banks,
+                  c.l2.write_ports, c.l2.rows_per_slot, o.l2_ghz / o.kpu_ghz, o.l2_bank_skew,
+                  c.l2.read_ports};
+    r.group = c.l2.group;   // the deck's bank map (l2.hpp's BANK GROUPS), when it has one
+    r.slot_groups = c.l2.slot_groups;
+    return r;
 }
 
 // Each command's earliest fire, from its operands' fills (#1018): a command reads its A, B and init residencies, and
@@ -1328,6 +1332,7 @@ inline std::vector<std::int64_t> operand_ready(const NodeProgram& prog, const No
     // Not the bus's beats a row: a dense Move's row can need fewer source bytes than the L2's row holds, so the bound
     // takes the mover's ceiling, a row a clock (CodeRabbit on #1020). A dense column Move's wait for its whole tile and
     // the L3's latency only make it later.
+    // Every bank's ports, with bank groups too: a slot's group has fewer, so this stays the faster, a lower bound.
     const double ports = double(c.l2.banks) * c.l2.write_ports * per_l2;
     const double fill = std::min({1.0, ports, double(c.mover_l2_link) / turnover});
     // Each Move's earliest end, by slot, in program order.
@@ -1361,17 +1366,42 @@ inline std::vector<std::int64_t> operand_ready(const NodeProgram& prog, const No
     return ready;
 }
 
+// Whether a Streamer program reads its two operands from one bank group faster than the group's read ports serve them
+// (docs/plans/l2-bank-architecture.md §3.2, Design B: A's tiles in one group, B's in another): empty when it does not,
+// or the L2 has no groups, else why. The Streamer reads a vector of each operand every array clock, and its reads cannot
+// wait (its read delay is fixed: streamer.hpp), so a command whose A and B share a group the ports cannot serve both
+// from faults mid-run; this finds it before anything runs. A pass reads no operand rows at the array's rate.
+inline std::string l2_bank_refusal(const StreamerProgram& cmds, const L2::Config& l2, double l2_per_kpu) {
+    if (l2.group == 0) return {};
+    const double served = double(l2.group) * l2.read_ports * l2_per_kpu;   // a group's reads an array clock
+    if (served >= 2.0 - 1e-9) return {};                                    // both operands' vectors fit in one group
+    for (std::size_t i = 0; i < cmds.size(); ++i) {
+        const StreamerCommand& c = cmds[i];
+        if (c.pass || c.a.lanes == 0 || c.b.lanes == 0) continue;
+        const std::uint32_t ga = l2.slot_groups.at(c.a.slot), gb = l2.slot_groups.at(c.b.slot);
+        if (ga != gb) continue;
+        std::ostringstream why;
+        why << "command " << i << " reads A from L2 slot " << c.a.slot << " and B from slot " << c.b.slot
+            << ", both in bank group " << ga << ": its " << l2.group << " banks serve " << served
+            << " of the 2 rows an array clock the two operands need (Design B: A and B in different groups)";
+        return why.str();
+    }
+    return {};
+}
+
 // Whether a plan's Streamer programs can put more results in a node's receiving buffer than it holds: more tiles of
 // one phase than it holds (#891), or more results in a north FIFO than its depth while the L2 takes the rows ahead of
 // them (#1018). Empty when none can, else the node and why (combiner.hpp's receiver_refusal and
-// receiver_drain_refusal). run_distributed refuses such a program before the machine runs, and csp-gen (below)
-// before it writes one.
+// receiver_drain_refusal), or (l2_bank_refusal, above) read its operands from one bank group faster than it serves them.
+// run_distributed refuses such a program before the machine runs, and csp-gen (below) before it writes one.
 inline std::string receiver_refusal(const DistributedPlan& plan, const program::platform::DeviceSpecification& d,
                                     const DmmOptions& o = DmmOptions{}) {
     for (std::size_t t = 0; t < plan.program.nodes.size(); ++t) {
         const StreamerProgram& cmds = plan.program.nodes[t].commands;
         if (std::string why = receiver_refusal(cmds); !why.empty()) return "node " + std::to_string(t) + "'s " + why;
         NodeConfig c = NodeConfig::from(d, std::uint32_t(t));
+        if (std::string why = l2_bank_refusal(cmds, c.l2, o.l2_ghz / o.kpu_ghz); !why.empty())
+            return "node " + std::to_string(t) + "'s " + why;
         c.mover_l2_link = mover_crossing_entries(o.kpu_ghz, o.l2_ghz);   // as the machine sizes it (dmm_machine.hpp)
         const std::vector<std::int64_t> ready = operand_ready(plan.program.nodes[t], c, o);
         const std::vector<Streamer::Timing> timing = Streamer::timings(cmds, c.streamer_config());   // the machine's intervals

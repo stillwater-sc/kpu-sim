@@ -10,10 +10,20 @@
 // s's row k is in bank (s * rows_per_slot + k) mod banks). With `bank_skew` (docs/plans/result-path.md
 // §3.4), slot s's rows start at bank s mod banks instead: row k is in bank (s * rows_per_slot + k + s)
 // mod banks, at the same index, so two slots' rows k meet in different banks. It needs rows_per_slot
-// a multiple of the banks (each slot then fills whole bank rows). Each L2 clock, a bank serves at most
+// a multiple of the banks (each slot then fills whole bank rows). With `group` (BANK GROUPS, below) a slot belongs
+// to one group of `group` banks instead. Each L2 clock, a bank serves at most
 // `read_ports` reads and `write_ports` writes. Requests are served in arrival order, reads and
 // writes each: one whose bank has no port left this clock waits, and so does every request behind
 // it (a stall, counted on its bank).
+//
+// BANK GROUPS (docs/plans/l2-bank-architecture.md §3.1, Design B, decided 2027-01-01). With `group` = G, the banks
+// are banks / G groups of G, and `slot_groups` puts each slot in one, fixed hardware: the program chooses slots, not
+// the map. Slot s, at position p among its group's slots, has its row k in bank g·G + (k mod G), at index
+// p·(rows_per_slot / G) + k / G, so any G consecutive rows of a slot are in G different banks, and two slots of
+// different groups never share a bank. With two-port (1R1W) macros, one read and one write a bank a clock
+// (read_ports = write_ports = 1), each operand's group serves its Streamer reads on the read ports and its fill on
+// the write ports, and the result path has groups of its own. It needs rows_per_slot a multiple of G, and no
+// bank_skew (the groups replace it).
 //
 // ONE PORT PER BLOCKMOVER (#618, decision 5: docs/plans/noc-rework-mesh-periphery.md §7). The L2 has
 // `movers` BlockMover ports (connect_mover; connect is port 0): a DMM node's feeds a, b, x and its
@@ -113,6 +123,15 @@ namespace sw::kpu::cycle {
 
 using SlotFault = sw::kpu::timing::SlotFault;
 
+// The bank a slot's row is in: the L2's map (ROWS AND BANKS, BANK GROUPS), the one source for the L2, the result
+// drain's replay (combiner.hpp) and the record's checks (aflow_check.py's A22). `group` 0: the slot-major interleave
+// over every bank, `skew` starting slot s at bank s mod banks; else slot s's group, `slot_groups[s]`, of `group`.
+inline std::uint32_t l2_bank_of(std::uint32_t slot, std::uint32_t row, std::uint32_t rows_per_slot, std::uint32_t banks,
+                                bool skew, std::uint32_t group, const std::vector<std::uint32_t>& slot_groups) {
+    if (group != 0) return slot_groups.at(slot) * group + row % group;
+    return static_cast<std::uint32_t>((std::uint64_t(slot) * rows_per_slot + row + (skew ? slot : 0)) % banks);
+}
+
 class L2 : public Component {
 public:
     struct Config {
@@ -125,6 +144,8 @@ public:
         std::uint32_t write_ports = 1;
         std::uint32_t movers = 1;         // BlockMover ports
         bool bank_skew = false;           // slot s's rows start at bank s mod banks (§ ROWS AND BANKS)
+        std::uint32_t group = 0;          // banks a group (§ BANK GROUPS); 0: no groups, the slot-major interleave
+        std::vector<std::uint32_t> slot_groups{};   // each slot's group, with `group`
     };
     // Who waited for a bank's port: each reader's and each writer's bank conflicts (result-path.md §3.4).
     enum class Waiter : std::uint32_t { StreamerRead, WritebackRead, PartialRead, PanelRead, ResultWrite, MoverWrite, PanelWrite };
@@ -193,10 +214,35 @@ public:
             throw std::invalid_argument("cycle::L2 " + this->name() +
                                         ": slots, rows, banks, row bytes, the read latency, the ports and the "
                                         "BlockMover ports must be positive");
-        if (cfg.bank_skew && cfg.rows_per_slot % cfg.banks != 0)   // else two slots' rows could share a bank row
+        // else two slots' rows could share a bank row (with groups too: refused below, for the groups replace it)
+        if (cfg.bank_skew && cfg.group == 0 && cfg.rows_per_slot % cfg.banks != 0)
             throw std::invalid_argument("cycle::L2 " + this->name() + ": a bank skew needs a slot's " +
                                         std::to_string(cfg.rows_per_slot) + " rows a multiple of the " +
                                         std::to_string(cfg.banks) + " banks");
+        if (cfg.group != 0) {
+            const std::string at = "cycle::L2 " + this->name() + ": groups of " + std::to_string(cfg.group) + " banks";
+            if (cfg.banks % cfg.group != 0)
+                throw std::invalid_argument(at + " do not divide its " + std::to_string(cfg.banks) + " banks");
+            if (cfg.rows_per_slot % cfg.group != 0)   // else a slot's rows would not fill whole bank rows
+                throw std::invalid_argument(at + " need a slot's " + std::to_string(cfg.rows_per_slot) +
+                                            " rows a multiple of " + std::to_string(cfg.group));
+            if (cfg.bank_skew) throw std::invalid_argument(at + " replace the bank skew: not both");
+            if (cfg.slot_groups.size() != cfg.slots)
+                throw std::invalid_argument(at + " name " + std::to_string(cfg.slot_groups.size()) + " slots' groups, of " +
+                                            std::to_string(cfg.slots) + " slots");
+            for (std::uint32_t s = 0; s < cfg.slots; ++s)
+                if (cfg.slot_groups[s] >= cfg.banks / cfg.group)
+                    throw std::invalid_argument(at + " put slot " + std::to_string(s) + " in group " +
+                                                std::to_string(cfg.slot_groups[s]) + ", of " +
+                                                std::to_string(cfg.banks / cfg.group));
+        } else if (!cfg.slot_groups.empty()) {
+            throw std::invalid_argument("cycle::L2 " + this->name() + ": slots' groups with no group size");
+        }
+        position_.assign(cfg.slots, 0);
+        if (cfg.group != 0) {   // each slot's place among its group's slots
+            std::vector<std::uint32_t> in(cfg.banks / cfg.group, 0);
+            for (std::uint32_t s = 0; s < cfg.slots; ++s) position_[s] = in[cfg.slot_groups[s]]++;
+        }
         validate_l2_program(program, cfg.slots, cfg.rows_per_slot, cfg.row_bytes, "cycle::L2 " + this->name());
         for (std::size_t i = 0; i < program.size(); ++i) {
             const L2Action& a = program[i];
@@ -549,9 +595,11 @@ public:
     [[nodiscard]] std::uint32_t readers(std::uint32_t slot) const { return pool_.readers(slot); }
     // The bank a slot's row is in, and its index there.
     [[nodiscard]] std::uint32_t bank(std::uint32_t slot, std::uint32_t row) const {
-        return static_cast<std::uint32_t>((global(slot, row) + (config_.bank_skew ? slot : 0)) % config_.banks);
+        return l2_bank_of(slot, row, config_.rows_per_slot, config_.banks, config_.bank_skew, config_.group,
+                          config_.slot_groups);
     }
     [[nodiscard]] std::uint32_t index(std::uint32_t slot, std::uint32_t row) const {
+        if (config_.group != 0) return position_.at(slot) * (config_.rows_per_slot / config_.group) + row / config_.group;
         return static_cast<std::uint32_t>(global(slot, row) / config_.banks);
     }
     // Row `index` of bank `bank`, as the bank holds it.
@@ -794,7 +842,12 @@ private:
         consumers_done_.assign(config_.slots, 0);
         merge_next_.assign(config_.slots, 0);
         const std::uint64_t rows = std::uint64_t(config_.slots) * config_.rows_per_slot;
-        const std::uint64_t per_bank = (rows + config_.banks - 1) / config_.banks;
+        std::uint64_t per_bank = (rows + config_.banks - 1) / config_.banks;
+        if (config_.group != 0) {   // the fullest group's slots, each rows_per_slot / group rows of each of its banks
+            std::vector<std::uint64_t> in(config_.banks / config_.group, 0);
+            for (const std::uint32_t g : config_.slot_groups) ++in[g];
+            per_bank = *std::max_element(in.begin(), in.end()) * (config_.rows_per_slot / config_.group);
+        }
         storage_.assign(config_.banks, std::vector<std::uint8_t>(per_bank * config_.row_bytes, 0));
         banks_.assign(config_.banks, BankStats{});
         in_flight_.assign(config_.banks, 0);
@@ -823,6 +876,7 @@ private:
     std::vector<std::vector<std::uint32_t>> merges_;          // by slot: each merge's producers before it
     std::vector<std::size_t> merge_next_;                     // by slot: the next merge whose partial is read
     std::vector<std::vector<std::uint8_t>> storage_;   // by bank, row-major
+    std::vector<std::uint32_t> position_;              // by slot: its place among its group's slots (BANK GROUPS)
     std::vector<BankStats> banks_;
     std::vector<std::uint64_t> in_flight_;             // by bank
     std::vector<std::uint32_t> reads_now_, writes_now_;   // this clock's accesses, by bank

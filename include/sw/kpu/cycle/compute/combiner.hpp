@@ -921,6 +921,8 @@ struct ResultDrain {
     bool bank_skew = false;                // L2::Config::bank_skew: slot s's rows start at bank s mod banks
     std::uint32_t read_ports = 2;          // the L2's, a bank: a merge's partial is read back at most this fast
     std::uint32_t sync = 2, credit_sync = 2;   // the crossing's synchronizers (Simulator::crossing's)
+    std::uint32_t group = 0;                   // L2::Config::group: banks a group, 0 none (l2.hpp's BANK GROUPS)
+    std::vector<std::uint32_t> slot_groups{};  // L2::Config::slot_groups: each slot's group, with `group`
 };
 
 // Whether a Streamer program's results can come faster than the L2 takes them, so that a north FIFO passes its depth
@@ -988,7 +990,8 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
     // machine's, so its drain is never the faster (CodeRabbit on #1020).
     const std::int64_t P = std::max<std::int64_t>(1, std::int64_t(std::ceil(1.0 / d.l2_per_kpu - 1e-9)));
     const bool whole = std::abs(1.0 / d.l2_per_kpu - double(P)) < 1e-9;
-    const std::uint32_t per_l2_clock = d.banks * d.write_ports;
+    // A result tile's rows are in its slot's banks: all of them, or (bank groups) its group's.
+    const std::uint32_t per_l2_clock = (d.group ? d.group : d.banks) * d.write_ports;
     const double per_clock = double(per_l2_clock) * d.l2_per_kpu;
     const double reads_per_clock = double(d.banks) * d.read_ports * d.l2_per_kpu;
     const auto rate = [](double r) {   // rows a clock, to two places
@@ -998,7 +1001,7 @@ inline std::string receiver_drain_refusal(const StreamerProgram& cmds, const Res
         return s;
     };
     const auto bank = [&](std::uint32_t slot, std::uint32_t row) {
-        return std::uint32_t((std::uint64_t(slot) * d.rows_per_slot + row + (d.bank_skew ? slot : 0)) % d.banks);
+        return l2_bank_of(slot, row, d.rows_per_slot, d.banks, d.bank_skew, d.group, d.slot_groups);
     };
     constexpr std::int64_t kNever = std::numeric_limits<std::int64_t>::max();
     struct Tile {

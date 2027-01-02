@@ -113,8 +113,9 @@ was not observed (its l2 null) is reported as not checked for them:
                     stalls, by client, sum to its bank_stats: equal on a run that finished with its record whole, no
                     more than them otherwise (a request still waiting when the run stopped was never served)
     A22 layout      each access names a slot and row of the L2, is in that row's bank ((slot * rows_per_slot + row
-                    [+ slot with bank_skew]) mod banks), and its client its kind (reads 0-3, writes 4-6), and only a
-                    Move's write or a Writeback's read names a BlockMover port
+                    [+ slot with bank_skew]) mod banks; with bank groups of G, slot_groups[slot] * G + row mod G), and
+                    its client its kind (reads 0-3, writes 4-6), and only a Move's write or a Writeback's read names a
+                    BlockMover port
     A23 priority    in the clock an access last waited for its bank, the bank's ports of its kind were all taken; a
                     Streamer read's by Streamer reads only (it is served first), a result write's by result writes only
 
@@ -474,6 +475,15 @@ def _l2(n, phases=False):
                          f"integers, a positive period and a boolean skew)" +
                          (", and its phase_ps and kpu_phase_ps (integers >= 0) and period and kpu_period ([num, den], "
                           "positive integers; version 7)" if phases else ""))
+    # A grouped L2 (l2.hpp's BANK GROUPS): its group size and each slot's group, both or neither
+    if "group" in l2 or "slot_groups" in l2:
+        G, sg = l2.get("group"), l2.get("slot_groups")
+        grouped = _int(G, 1, 0x10000) is not None and l2["banks"] % G == 0 and l2["rows_per_slot"] % G == 0 and \
+            not l2["bank_skew"] and isinstance(sg, list) and len(sg) == l2["slots"] and \
+            all(_int(g, 0, l2["banks"] // G - 1) is not None for g in sg)
+        if not grouped:
+            raise Unreadable(f"node {n.get('node')!r}: its l2's group {G!r} and slot_groups {sg!r} are not a bank map: a "
+                             f"group size dividing the banks and the rows a slot, no bank_skew, and each slot's group")
     good = isinstance(stats, list) and len(stats) == l2["banks"]
     for b, k in enumerate(stats if good else ()):
         good = good and isinstance(k, dict) and _int(k.get("bank"), 0, 0xFFFF) == b and \
@@ -1165,7 +1175,8 @@ def _check_banks(rep, node, limit, whole):
         if a["slot"] >= slots or a["row"] >= rps:
             bad("A22", f"{what}: past the L2's {slots} slots of {rps} rows")
             continue
-        want = (a["slot"] * rps + a["row"] + (a["slot"] if l2["bank_skew"] else 0)) % B
+        want = l2["slot_groups"][a["slot"]] * l2["group"] + a["row"] % l2["group"] if "group" in l2 else \
+            (a["slot"] * rps + a["row"] + (a["slot"] if l2["bank_skew"] else 0)) % B
         if a["bank"] != want:
             bad("A22", f"{what}: in bank {a['bank']}, not its row's bank {want}")
             continue

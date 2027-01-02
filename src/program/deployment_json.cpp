@@ -60,7 +60,11 @@ const std::set<std::string>& compute_tile_keys() {
     return k;
 }
 const std::set<std::string>& ct_l2_keys() {
-    static const std::set<std::string> k = {"slots", "banks", "rows_per_slot", "row_bytes"};
+    static const std::set<std::string> k = {"slots", "banks", "rows_per_slot", "row_bytes", "sram"};
+    return k;
+}
+const std::set<std::string>& ct_l2_sram_keys() {
+    static const std::set<std::string> k = {"macro", "group", "slot_groups"};
     return k;
 }
 const std::set<std::string>& ct_streamer_keys() {
@@ -551,6 +555,27 @@ DeviceSpecification read_mesh_device(const json& obj, const std::string& where) 
                 k.l2.banks = read_dim(x, "banks", k.l2.banks, wt + ".l2");
                 k.l2.rows_per_slot = read_dim(x, "rows_per_slot", k.l2.rows_per_slot, wt + ".l2");
                 k.l2.row_bytes = read_dim(x, "row_bytes", k.l2.row_bytes, wt + ".l2");
+                if (x.contains("sram")) {
+                    const json& m = x.at("sram");
+                    const std::string ws = wt + ".l2.sram";
+                    if (!m.is_object()) throw SpecError("deployment: " + ws + " must be an object");
+                    reject_unknown(m, ct_l2_sram_keys(), ws);
+                    DeviceSpecification::Cluster::ComputeTile::L2::Sram sr;
+                    if (!m.contains("macro") || !m.at("macro").is_string())
+                        throw SpecError("deployment: " + ws + ".macro must be a string");
+                    sr.macro = m.at("macro").get<std::string>();
+                    sr.group = read_dim(m, "group", sr.group, ws);
+                    if (!m.contains("slot_groups") || !m.at("slot_groups").is_array())
+                        throw SpecError("deployment: " + ws + ".slot_groups must be an array, each slot's group");
+                    for (std::size_t i = 0; i < m.at("slot_groups").size(); ++i) {
+                        const json& g = m.at("slot_groups").at(i);
+                        if (!g.is_number_unsigned() || g.get<std::uint64_t>() > 0xFFFFFFFFull)
+                            throw SpecError("deployment: " + ws + ".slot_groups[" + std::to_string(i) +
+                                            "] must be a non-negative integer, in range");
+                        sr.slot_groups.push_back(static_cast<Dim>(g.get<std::uint64_t>()));
+                    }
+                    k.l2.sram = std::move(sr);
+                }
                 if (k.l2.rows_per_slot == 0 || k.l2.row_bytes == 0 || (k.l2.row_bytes % 64 != 0 && 64 % k.l2.row_bytes != 0))
                     throw SpecError("deployment: " + wt + ".l2 has " + std::to_string(k.l2.rows_per_slot) + " rows of " +
                                     std::to_string(k.l2.row_bytes) +
@@ -731,6 +756,10 @@ json write_mesh_device(const DeviceSpecification& d) {
         ct["l2"] = json{{"slots", k.l2.slots}, {"banks", k.l2.banks}};
         if (k.l2.rows_per_slot != 64) ct["l2"]["rows_per_slot"] = k.l2.rows_per_slot;
         if (k.l2.row_bytes != 64) ct["l2"]["row_bytes"] = k.l2.row_bytes;
+        // The bank map only when the deck states one: a deck without it writes as before.
+        if (k.l2.sram)
+            ct["l2"]["sram"] = json{{"macro", k.l2.sram->macro}, {"group", k.l2.sram->group},
+                                    {"slot_groups", k.l2.sram->slot_groups}};
         ct["streamers"] = json{{"count", k.streamers.count}, {"bytes_per_cycle", k.streamers.bytes_per_cycle}};
         ct["l1"] = json{{"vectors", k.l1.vectors}};
         ct["fabric"] = json{{"pe_rows", k.fabric.pe_rows}, {"pe_cols", k.fabric.pe_cols}, {"dataflow", k.fabric.dataflow},

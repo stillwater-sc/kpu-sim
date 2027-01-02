@@ -12,7 +12,9 @@
 //     value still written back bit for bit;
 //   - a slot's credit, at its Release, goes to the port that runs the slot's next Move;
 //   - the run is the same whatever order the movers are built in;
-//   - the refusals: an action on a port the L2 does not have, an unconnected port.
+//   - the refusals: an action on a port the L2 does not have, an unconnected port;
+//   - bank groups of two-port (1R1W) macros (l2.hpp's BANK GROUPS): two fills into slots of different groups never
+//     meet in a bank, and two into one group do.
 // One port is the single-tile system's, whose timing every other cycle test pins.
 //
 // SPDX-License-Identifier: MIT
@@ -76,12 +78,13 @@ struct PortsRig {
     std::vector<L3Standin*> l3s;
 
     PortsRig(const L2Program& p, std::uint32_t movers, std::uint32_t slots, std::uint32_t rows_per_slot,
-             bool reverse = false, std::uint32_t banks = 4) {
+             bool reverse = false, std::uint32_t banks = 4, const std::function<void(L2::Config&)>& edit = {}) {
         L2::Config c;
         c.slots = slots;
         c.rows_per_slot = rows_per_slot;
         c.banks = banks;
         c.movers = movers;
+        if (edit) edit(c);
         bms.assign(movers, nullptr);
         l3s.assign(movers, nullptr);
         auto build_mover = [&](std::uint32_t k) {
@@ -619,4 +622,60 @@ TEST_CASE("L2 ports: the L2 reports each slot-pool operation, its state before a
     CHECK(ops[Op::Signal] == 4);
     CHECK(ops[Op::Take] == 4);   // each tile's Writeback
     CHECK(ops[Op::Done] == 4);
+}
+
+// Design B (docs/plans/l2-bank-architecture.md §3.1): 16 banks of one read and one write port, in 4 groups of 4, two
+// slots a group. Each fill's rows cycle over its group's 4 banks, one bank an L2 clock a row, so two fills into
+// different groups are written in the same clocks, and two into one group take turns at its 4 write ports.
+TEST_CASE("L2 ports: two fills into slots of different bank groups never meet in a bank", "[cycle][l2][ports][groups]") {
+    const auto grouped = [](L2::Config& c) {
+        c.read_ports = c.write_ports = 1;
+        c.group = 4;
+        c.slot_groups = {0, 0, 1, 1, 2, 2, 3, 3};
+    };
+    const auto two = [&](std::uint32_t second_slot) {
+        L2Program p;
+        tile_through(p, 0, 0, 0);
+        tile_through(p, 1, second_slot, 1);
+        PortsRig r(p, 2, 8, kRows, false, 16, grouped);
+        r.load(0, 0);
+        r.load(1, 1);
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        r.check_written_back(0, 0);
+        r.check_written_back(1, 1);
+        for (std::uint32_t k = 0; k < kRows; ++k) {   // each row in its slot's group
+            CHECK(r.l2->bank(0, k) == k % 4);
+            CHECK(r.l2->bank(second_slot, k) == (second_slot / 2) * 4 + k % 4);
+        }
+        std::uint64_t writes_outside = 0;   // only the two groups' banks are written
+        for (std::uint32_t b = 0; b < 16; ++b)
+            if (b / 4 != 0 && b / 4 != second_slot / 2) writes_outside += r.l2->banks()[b].writes;
+        CHECK(writes_outside == 0);
+        return std::pair{r.conflicts(), r.l2d.cycle()};
+    };
+    const auto apart = two(2);   // slot 2: group 1
+    const auto shared = two(1);  // slot 1: group 0, with slot 0
+    CHECK(apart.first == 0);
+    CHECK(shared.first > 0);
+    CHECK(apart.second <= shared.second);
+}
+
+TEST_CASE("L2 ports: a grouped L2 refuses a map it cannot build", "[cycle][l2][ports][groups]") {
+    const auto build = [](const std::function<void(L2::Config&)>& edit) {
+        L2Program p;
+        tile_through(p, 0, 0, 0);
+        PortsRig r(p, 1, 8, kRows, false, 16, [&](L2::Config& c) {
+            c.group = 4;
+            c.slot_groups = {0, 0, 1, 1, 2, 2, 3, 3};
+            edit(c);
+        });
+    };
+    CHECK_NOTHROW(build([](L2::Config&) {}));
+    CHECK_THROWS_WITH(build([](L2::Config& c) { c.group = 3; }), ContainsSubstring("do not divide its 16 banks"));
+    CHECK_THROWS_WITH(build([](L2::Config& c) { c.group = 16, c.slot_groups.assign(8, 0); }),
+                      ContainsSubstring("rows a multiple of 16"));
+    CHECK_THROWS_WITH(build([](L2::Config& c) { c.bank_skew = true; }), ContainsSubstring("replace the bank skew"));
+    CHECK_THROWS_WITH(build([](L2::Config& c) { c.slot_groups.pop_back(); }), ContainsSubstring("name 7 slots' groups"));
+    CHECK_THROWS_WITH(build([](L2::Config& c) { c.slot_groups[5] = 4; }), ContainsSubstring("put slot 5 in group 4"));
+    CHECK_THROWS_WITH(build([](L2::Config& c) { c.group = 0; }), ContainsSubstring("with no group size"));
 }

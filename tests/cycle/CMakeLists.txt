@@ -436,6 +436,16 @@ set_target_properties(test_cycle_l2_bank_placement PROPERTIES FOLDER "Tests/Cycl
 add_test(NAME test_cycle_l2_bank_placement COMMAND test_cycle_l2_bank_placement)
 set_tests_properties(test_cycle_l2_bank_placement PROPERTIES LABELS "cycle;dmm;l2;v0.10")
 
+# The L2's bank groups: Design B's deck, map, refusal and rungs (docs/plans/l2-bank-architecture.md).
+add_executable(test_cycle_l2_bank_groups test_cycle_l2_bank_groups.cpp)
+target_link_libraries(test_cycle_l2_bank_groups PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
+target_include_directories(test_cycle_l2_bank_groups PRIVATE ${CMAKE_SOURCE_DIR}/include)
+target_compile_definitions(test_cycle_l2_bank_groups PRIVATE KPU_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+kpu_set_target_options(test_cycle_l2_bank_groups)
+set_target_properties(test_cycle_l2_bank_groups PROPERTIES FOLDER "Tests/Cycle")
+add_test(NAME test_cycle_l2_bank_groups COMMAND test_cycle_l2_bank_groups)
+set_tests_properties(test_cycle_l2_bank_groups PROPERTIES LABELS "cycle;dmm;l2;v0.10")
+
 # The result drain on kpu_dmm_1x1, measured past the pre-run refusal (#1025).
 add_executable(test_cycle_result_drain test_cycle_result_drain.cpp)
 target_link_libraries(test_cycle_result_drain PRIVATE Catch2::Catch2WithMain kpu_memory_components kpu_program)
