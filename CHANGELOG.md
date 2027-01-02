@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **L2 block diagrams** (`docs/img/l2-2r1w-interleaved.svg`, `docs/img/l2-1r1w-bank-groups.svg`): the
+  L2 of each deck configuration, its banks annotated with size, width, clock, ports and peak
+  throughput, and its clients' rates. `tools/visualization/l2_block_diagrams.py` generates them;
+  the L2 plan links them.
 - **Rungs 1 and 2 on the L2 in bank groups (`docs/plans/l2-bank-architecture.md`, step 6).**
   - Three rung files are written by `kpu-csp-gen` for `kpu_dmm_1x1_l2b.json`: `matmul_int8_32x16x32_t16_l2b.csp`,
     `matmul_int8_32x64x32_k64_l2b.csp` and `matmul_int8_32x64x32_t16_l2acc_l2b.csp`.
