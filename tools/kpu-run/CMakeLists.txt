@@ -738,6 +738,25 @@ if(KPU_BUILD_TESTS)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_aflow_l2_groups aflow_check_l2_groups kpu_run_l2_groups_refused PROPERTIES
                              LABELS "program;driver;cycle;dmm;aflow")
+        # The rungs on the grouped deck (the plan's step 6), each written for it by kpu-csp-gen: L-B's values, and a record
+        # whose Streamer reads and fills never wait for a bank (A31), its operands in different groups (A30).
+        foreach(_rung matmul_int8_32x16x32_t16_l2b matmul_int8_32x64x32_k64_l2b matmul_int8_32x64x32_t16_l2acc_l2b)
+            set(_run ${CMAKE_CURRENT_BINARY_DIR}/runs/l2b_${_rung})
+            add_test(NAME kpu_run_l2b_${_rung}
+                COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                    -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/${_rung}.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_l2b.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_run}$<SEMICOLON>--aflow$<SEMICOLON>on
+                    -DEXPECT_CODE=0 -DMUST_MATCH=every.tile.the.machine.left.*matches -DMUST_NOT_MATCH=TRUNCATED
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+            set_tests_properties(kpu_run_l2b_${_rung} PROPERTIES FIXTURES_SETUP l2b_${_rung})
+            add_test(NAME aflow_check_l2b_${_rung}
+                COMMAND ${CMAKE_COMMAND} -DCMD=${KPU_RUN_PYTHON3}
+                    -DARGS=${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py$<SEMICOLON>${_run}/aflow$<SEMICOLON>--summary
+                    -DEXPECT_CODE=0 -DMUST_MATCH=A29.A30.A31.*on.16.banks.*PASS
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+            set_tests_properties(aflow_check_l2b_${_rung} PROPERTIES FIXTURES_REQUIRED l2b_${_rung})
+            set_tests_properties(kpu_run_l2b_${_rung} aflow_check_l2b_${_rung} PROPERTIES
+                                 LABELS "program;driver;cycle;dmm;aflow")
+        endforeach()
         # Its refusals, each before anything runs: no run directory, a node off the mesh, a spec it does not read.
         foreach(_case "needs_run_dir|on|it.needs.--run-dir|0"
                       "node_off_the_mesh|node=1|node.1.is.not.in.the.program.s.1-node.mesh|1"
