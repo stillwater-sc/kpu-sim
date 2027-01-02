@@ -191,13 +191,22 @@ TEST_CASE("L2 bank groups: the rates are a group's, an operand in each of two", 
     CHECK(pairs.reads_provided == 1.0);
     CHECK_THAT(pairs.fill_limit, ContainsSubstring("2 banks of its group x 1"));
     CHECK_FALSE(pairs.bounds.empty());
+    // One group of 4 banks, every slot in it: only its 4 banks serve, not two groups' 8 (CodeRabbit's local review).
+    std::string text = l2b_with("\"banks\": 16", "\"banks\": 4");
+    const std::string sg = "\"slot_groups\": [\n            0,\n            0,\n            1,\n            1,\n"
+                           "            2,\n            2,\n            3,\n            3\n          ]";
+    REQUIRE(text.find(sg) != std::string::npos);
+    text.replace(text.find(sg), sg.size(), "\"slot_groups\": [0, 0, 0, 0, 0, 0, 0, 0]");
+    const ScheduleRates one = schedule_rates(pf::from_json(text).device(0));
+    CHECK(one.reads_provided == 1.0);    // 4 banks x 1 read x 0.25
+    CHECK(one.writes_provided == 1.0);
     const ScheduleRates plain = schedule_rates(deck("kpu_dmm_1x1.json"));
     CHECK(plain.writes_provided == 1.0);     // the 2R1W default: 4 banks x 1 write x 0.25, shared by both fills
     CHECK_FALSE(plain.bounds.empty());
 }
 
 TEST_CASE("L2 bank groups: a program whose A and B share a group is refused before it runs", "[cycle][l2][groups]") {
-    // matmul_int8_4 puts A in slot 0 and B in slot 1: group A's 4 banks serve 1 read an array clock, of the 2 needed.
+    // matmul_int8_4 puts A in slot 0 and B in slot 1, both in group A: their rows r meet in one bank every clock.
     // Without the refusal, the machine's Streamer faults mid-run (its B row not back by its read delay).
     const dist::DistributedProgram p = dist::lang::parse_distributed(source("tests/program/csp2/matmul_int8_4.csp"));
     CHECK_THROWS_WITH(run_distributed(p, deck("kpu_dmm_1x1_l2b.json"), dist::distributed_inputs(p, 5)),
@@ -207,7 +216,8 @@ TEST_CASE("L2 bank groups: a program whose A and B share a group is refused befo
     const DistributedRun plain = run("matmul_int8_4.csp", "kpu_dmm_1x1.json");
     CHECK(plain.ok);
     CHECK(plain.mismatches.empty());
-    // The refusal is the rate's: a group that serves both operands' vectors refuses nothing.
+    // Any command whose A and B share a group, whatever the group's ports add up to: A's row r and B's meet in one bank,
+    // and the in-order reader waits there (CodeRabbit's local review: at 0.5, 4 banks add up to 2 reads a clock).
     StreamerProgram cmds(1);
     cmds[0].a = {0, {}, 0, 4};
     cmds[0].b = {1, {}, 0, 4};
@@ -218,17 +228,16 @@ TEST_CASE("L2 bank groups: a program whose A and B share a group is refused befo
     c.read_ports = c.write_ports = 1;
     c.group = 4;
     c.slot_groups = {0, 0, 1, 1, 2, 2, 3, 3};
-    CHECK_FALSE(l2_bank_refusal(cmds, c, 0.25).empty());
-    CHECK(l2_bank_refusal(cmds, c, 0.5).empty());   // 4 x 1 x 0.5 = 2 reads an array clock
+    CHECK_THAT(l2_bank_refusal(cmds, c), ContainsSubstring("both in bank group 0"));
     cmds[0].b.slot = 2;                              // B in group B
-    CHECK(l2_bank_refusal(cmds, c, 0.25).empty());
+    CHECK(l2_bank_refusal(cmds, c).empty());
     cmds[0].b.slot = 1;
     cmds[0].pass = StreamerCommand::Pass{};                          // a pass reads no operand rows at the array's rate
-    CHECK(l2_bank_refusal(cmds, c, 0.25).empty());
+    CHECK(l2_bank_refusal(cmds, c).empty());
     c.group = 0;
     c.slot_groups.clear();
     cmds[0].pass.reset();
-    CHECK(l2_bank_refusal(cmds, c, 0.25).empty());   // no groups: nothing to refuse
+    CHECK(l2_bank_refusal(cmds, c).empty());   // no groups: nothing to refuse
 }
 
 TEST_CASE("L2 bank groups: the rungs with A and B in different groups keep L-B's values", "[cycle][l2][groups][rungs]") {

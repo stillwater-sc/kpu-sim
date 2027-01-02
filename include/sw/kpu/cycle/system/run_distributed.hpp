@@ -1366,15 +1366,15 @@ inline std::vector<std::int64_t> operand_ready(const NodeProgram& prog, const No
     return ready;
 }
 
-// Whether a Streamer program reads its two operands from one bank group faster than the group's read ports serve them
-// (docs/plans/l2-bank-architecture.md §3.2, Design B: A's tiles in one group, B's in another): empty when it does not,
-// or the L2 has no groups, else why. The Streamer reads a vector of each operand every array clock, and its reads cannot
-// wait (its read delay is fixed: streamer.hpp), so a command whose A and B share a group the ports cannot serve both
-// from faults mid-run; this finds it before anything runs. A pass reads no operand rows at the array's rate.
-inline std::string l2_bank_refusal(const StreamerProgram& cmds, const L2::Config& l2, double l2_per_kpu) {
+// Whether a Streamer program reads its two operands from one bank group (docs/plans/l2-bank-architecture.md §3.2,
+// Design B: A's tiles in one group, B's in another): empty when it does not, or the L2 has no groups, else why. The
+// Streamer reads a vector of each operand every array clock, and its reads cannot wait (its read delay is fixed:
+// streamer.hpp). In one group, A's row r and B's row r are in one bank, and the L2 serves each reader's requests in
+// order, so the second waits at its bank whatever the group's ports add up to (CodeRabbit's local review): refused
+// before anything runs, rather than a Streamer fault mid-run. A short command that would have kept its read delay is
+// refused too, which is allowed. A pass reads no operand rows.
+inline std::string l2_bank_refusal(const StreamerProgram& cmds, const L2::Config& l2) {
     if (l2.group == 0) return {};
-    const double served = double(l2.group) * l2.read_ports * l2_per_kpu;   // a group's reads an array clock
-    if (served >= 2.0 - 1e-9) return {};                                    // both operands' vectors fit in one group
     for (std::size_t i = 0; i < cmds.size(); ++i) {
         const StreamerCommand& c = cmds[i];
         if (c.pass || c.a.lanes == 0 || c.b.lanes == 0) continue;
@@ -1382,8 +1382,8 @@ inline std::string l2_bank_refusal(const StreamerProgram& cmds, const L2::Config
         if (ga != gb) continue;
         std::ostringstream why;
         why << "command " << i << " reads A from L2 slot " << c.a.slot << " and B from slot " << c.b.slot
-            << ", both in bank group " << ga << ": its " << l2.group << " banks serve " << served
-            << " of the 2 rows an array clock the two operands need (Design B: A and B in different groups)";
+            << ", both in bank group " << ga << ": the two operands' rows meet in its " << l2.group
+            << " banks every clock, and the Streamer's reads cannot wait (Design B: A and B in different groups)";
         return why.str();
     }
     return {};
@@ -1392,7 +1392,7 @@ inline std::string l2_bank_refusal(const StreamerProgram& cmds, const L2::Config
 // Whether a plan's Streamer programs can put more results in a node's receiving buffer than it holds: more tiles of
 // one phase than it holds (#891), or more results in a north FIFO than its depth while the L2 takes the rows ahead of
 // them (#1018). Empty when none can, else the node and why (combiner.hpp's receiver_refusal and
-// receiver_drain_refusal), or (l2_bank_refusal, above) read its operands from one bank group faster than it serves them.
+// receiver_drain_refusal), or (l2_bank_refusal, above) read its two operands from one bank group.
 // run_distributed refuses such a program before the machine runs, and csp-gen (below) before it writes one.
 inline std::string receiver_refusal(const DistributedPlan& plan, const program::platform::DeviceSpecification& d,
                                     const DmmOptions& o = DmmOptions{}) {
@@ -1400,7 +1400,7 @@ inline std::string receiver_refusal(const DistributedPlan& plan, const program::
         const StreamerProgram& cmds = plan.program.nodes[t].commands;
         if (std::string why = receiver_refusal(cmds); !why.empty()) return "node " + std::to_string(t) + "'s " + why;
         NodeConfig c = NodeConfig::from(d, std::uint32_t(t));
-        if (std::string why = l2_bank_refusal(cmds, c.l2, o.l2_ghz / o.kpu_ghz); !why.empty())
+        if (std::string why = l2_bank_refusal(cmds, c.l2); !why.empty())
             return "node " + std::to_string(t) + "'s " + why;
         c.mover_l2_link = mover_crossing_entries(o.kpu_ghz, o.l2_ghz);   // as the machine sizes it (dmm_machine.hpp)
         const std::vector<std::int64_t> ready = operand_ready(plan.program.nodes[t], c, o);

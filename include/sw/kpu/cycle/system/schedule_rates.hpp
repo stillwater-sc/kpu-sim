@@ -92,7 +92,8 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
     }
     // With bank groups (l2.hpp's BANK GROUPS), Design B's rule: A's tiles in one group and B's in another, so the two
     // sides are served by two groups' ports; without them, by every bank's.
-    const double serving = c.l2.group ? 2.0 * c.l2.group : double(c.l2.banks);
+    // Two groups when the L2 has them: an L2 of one group has only its banks (CodeRabbit's local review).
+    const double serving = c.l2.group ? double(std::min(2 * c.l2.group, c.l2.banks)) : double(c.l2.banks);
     r.reads_provided = std::min(serving * c.l2.read_ports * per_l2, double(c.streamer_link) / turnover);
     // rows the bus fills a mover clock (the KPU's, as the ports' rows here are an array clock's): a row's beats, or
     // (a row narrower than the bus, #993) one row, the mover's one L2 write a clock
