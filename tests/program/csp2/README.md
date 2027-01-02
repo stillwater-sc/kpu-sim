@@ -144,6 +144,30 @@ The conflicts left are each read's own rows: a partial or a Writeback asks for a
 group's 4 banks serve them 4 a clock. That rate is why l2acc is still 15 clocks slower than on 2R1W banks, whose 8
 read ports serve a partial in half the clocks. `test_cycle_l2_bank_groups` pins these numbers.
 
+Rungs 1 and 2 on the grouped deck (the plan's step 6) are three files, each written by `kpu-csp-gen --target
+tests/program/deploy/kpu_dmm_1x1_l2b.json`: `matmul_int8_32x16x32_t16_l2b.csp`, `matmul_int8_32x64x32_k64_l2b.csp`
+and `matmul_int8_32x64x32_t16_l2acc_l2b.csp`. Each is its `_pe16` file's gemm, with the slots chosen from the
+groups. At L-CA:
+
+| rung | file written for 4 x 2R1W, on it | file written for the groups, on them | Streamer and fill waits, in groups |
+|------|---------------------------------:|-------------------------------------:|-----------------------------------:|
+| 1 | 491 | 462 | 0 |
+| 2, k64 | 624 | 624 | 0 |
+| 2, l2acc | 1896 | 1911 | 0 |
+
+Every level computes L-B's values on each. Each grouped run's aflow record passes `aflow_check.py` with A30 (each
+gemm's A and B in different groups) and A31 (no Streamer read or fill waits for a bank): the ctests
+`aflow_check_l2b_*`. `test_cycle_l2_bank_groups` pins the clocks.
+
+Rung 1 is 29 clocks faster in groups, because its fills and the Combiner's result writes no longer meet at 4
+banks. l2acc is bound by its merge chain, not by the feed. Its commands wait 1386 of its 1911 clocks for their
+result slot, because each merge needs the previous k's partial back in L2 and then read whole. A group reads a
+partial at 4 rows an SRAM clock, which is 1 row an array clock, the result path's rate. The 2R1W banks read it at 8,
+but only because each bank has two read ports, which no 250 MHz macro has. That is the 15 clocks: with a second
+read port a bank in groups (measured, not a deck: no such macro), l2acc takes 1816, faster than on the 2R1W banks,
+since its fills no longer wait there either. k64, which
+reduces K in the PEs, is the fix for that program, and it takes 624 clocks on both decks.
+
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 

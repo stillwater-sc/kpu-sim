@@ -1,7 +1,7 @@
 # The L2's bank architecture: SRAM macros, bank groups and contention-free placement
 
 **Date:** 2026-12-16
-**Status:** In Progress (Design B decided 2027-01-01; steps 2 to 5 built: the allocation and the record's checks)
+**Status:** In Progress (Design B decided 2027-01-01; steps 2 to 6 built: the allocation, the record's checks and the rungs)
 
 Relates to #891 (step 4 measured the current model; this plan replaces that model with physical SRAMs).
 Background: `docs/plans/banked-l2-at-lca.md` (the current bank model), `docs/01-architecture/memory-hierarchy-roles.md`
@@ -349,6 +349,10 @@ This is decision 2 (§7).
    - The self-tests (`test_aflow_check.py`) break a clean record for each.
 6. **The rungs under both designs.** Rungs 1 and 2 (`tests/program/csp2/`) at L-CA on both decks: values match L-B,
    zero Streamer and fill waits, and their clocks recorded in the README.
+   Built for Design B, the design decided: `tests/program/csp2/*_l2b.csp`, each written for
+   `kpu_dmm_1x1_l2b.json`, pass A30 and A31 on their records, and the README records their clocks beside the 2R1W
+   deck's (491 → 462, 624 → 624, 1896 → 1911). l2acc's 15 clocks are its partials read at a group's rate, 1 row an
+   array clock, the result path's. Design A has no deck, since it was not chosen.
 7. **The view.** An L2 bank lane per bank, read and write port, per SRAM clock, in the PE-array view or the
    tile-flow view: the tables of §3.3 drawn from the record.
 

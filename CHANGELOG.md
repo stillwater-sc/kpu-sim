@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Rungs 1 and 2 on the L2 in bank groups (`docs/plans/l2-bank-architecture.md`, step 6).**
+  - Three rung files are written by `kpu-csp-gen` for `kpu_dmm_1x1_l2b.json`: `matmul_int8_32x16x32_t16_l2b.csp`,
+    `matmul_int8_32x64x32_k64_l2b.csp` and `matmul_int8_32x64x32_t16_l2acc_l2b.csp`.
+  - At L-CA they take 462, 624 and 1911 clocks. The 2R1W deck's files take 491, 624 and 1896. Their values are
+    L-B's, and no Streamer read or fill waits for a bank. The ctests `aflow_check_l2b_*` check each record for A30
+    and A31, and `test_cycle_l2_bank_groups` pins the clocks.
+  - l2acc's extra 15 clocks are its partials, read at a group's rate of 1 row an array clock, the result path's.
+
 - **The L2's bank-group bar checked on the record (`docs/plans/l2-bank-architecture.md`, step 5).**
   - The aflow record's `banks` stream is the access record, so step 5 needs no new record and no `l2_bank_check.py`.
   - `aflow_check.py` adds A30 (each gemm's A and B slots are in different bank groups) and A31 (every Streamer

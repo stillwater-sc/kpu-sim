@@ -412,3 +412,33 @@ TEST_CASE("L2 bank groups: the generator refuses what the deck's groups cannot h
     two.cluster->compute_tile.l2.sram->slot_groups = {0, 0, 0, 0, 1, 1, 1, 1};
     CHECK_THROWS_WITH(gen::generate_distributed_gemm(g, two), ContainsSubstring("in 2 bank groups: A, B and the results"));
 }
+
+TEST_CASE("L2 bank groups: rungs 1 and 2, each written for its deck, on both", "[cycle][l2][groups][rungs]") {
+    // The plan's step 6 (tests/program/csp2/README.md): the rung files written for the 2R1W deck (_pe16) and for the
+    // grouped one (_l2b). On the grouped deck no Streamer read and no fill waits for a bank, and no stream waits for
+    // another's access.
+    struct Rung {
+        const char* plain;   // written for the 2R1W banks
+        const char* l2b;     // written for the groups
+        Cycle plain_clocks, l2b_clocks;
+    };
+    for (const Rung& g : {Rung{"matmul_int8_32x16x32_t16_pe16.csp", "matmul_int8_32x16x32_t16_l2b.csp", 491, 462},
+                          Rung{"matmul_int8_32x64x32_k64_pe16.csp", "matmul_int8_32x64x32_k64_l2b.csp", 624, 624},
+                          Rung{"matmul_int8_32x64x32_t16_pe16_l2acc.csp", "matmul_int8_32x64x32_t16_l2acc_l2b.csp", 1896, 1911}}) {
+        CAPTURE(g.l2b);
+        const Measured b = measure(dist::lang::parse_distributed(source(std::string("tests/program/csp2/") + g.l2b)),
+                                   "kpu_dmm_1x1_l2b.json");
+        REQUIRE(b.run.ok);
+        CHECK(b.run.mismatches.empty());
+        CHECK(b.waited[static_cast<std::size_t>(L2::Waiter::StreamerRead)] == 0);
+        CHECK(b.waited[static_cast<std::size_t>(L2::Waiter::MoverWrite)] == 0);
+        CHECK(b.crossed == 0);
+        CHECK(b.run.kpu_cycles == g.l2b_clocks);
+        const DistributedRun a = run(g.plain, "kpu_dmm_1x1.json");
+        REQUIRE(a.ok);
+        CHECK(a.mismatches.empty());
+        CHECK(a.kpu_cycles == g.plain_clocks);
+        std::cout << g.l2b << ": " << b.run.kpu_cycles << " clocks in groups (bank conflicts " << conflicts(b) << "); "
+                  << g.plain << ": " << a.kpu_cycles << " on 4 x 2R1W\n";
+    }
+}
