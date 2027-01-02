@@ -11,9 +11,9 @@ record is the reference, not a hand-written imitation of an RTL record. Decided 
 |---|---|
 | Program | `tests/program/csp2/matmul_int8_8x8x16_t4.csp`: C[8,8] int32 = A[8,16] · B[16,8], int8, in 4 × 4 tiles |
 | Deployment | `tests/program/deploy/kpu_dmm_1x1_pe4.json`: one node, a 4 × 4 int8 array, output-stationary, 4-byte L2 rows and 8 L2 banks |
-| Run | `kpu-run --level cycle-accurate --aflow on`: 1098 KPU clocks, every tile L-B's |
+| Run | `kpu-run --level cycle-accurate --aflow on`: 1094 KPU clocks, every tile L-B's |
 | Checks | `aflow_check.py` and `dflow_check.py` pass |
-| Producer | `kpu-run 0.10.0-dev178+5067d402`, re-recorded for the BlockMover's second tile buffer: its Moves read the next tile from L3 while they write L2, so A[0,1]'s rows land up to 36 ns sooner and command 4 fires 4 ns sooner; the clocks stay 1098 |
+| Producer | `kpu-run 0.10.0-dev179+e9d06ab4`, re-recorded for the BlockMovers' crossings into and out of the L2, sized for their round trip (10 entries, were 4): C[0,0]'s writeback reads its rows from the L2 up to 12 ns sooner, and the run ends in 1094 clocks, not 1098 |
 
 The 4 × 4 tiles fill the 4 × 4 array. Its L2 row is its side of int8 operands, 4 bytes, a sixteenth of the
 64-byte beat: the BlockMover writes it one row a mover clock (#993). The first record, before #993, ran the

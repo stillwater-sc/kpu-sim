@@ -134,9 +134,11 @@ if(KPU_BUILD_TESTS)
     # (tests/program/csp2/README.md). They ran on a 16 x 16 int8 array until #941 made the L2 row the array's side of
     # its operands; they run on the 64 x 64 int8 deck, where the k64 rung's lanes of 64 elements are one L2 row each,
     # not four padded rows of 16: 931 -> 644 clocks. The other two keep theirs. The BlockMover's second tile buffer
-    # reads the next Move's tile while one writes L2: rung 1 499 -> 496, l2acc 1936 -> 1891; k64 keeps 644.
-    foreach(_rung "matmul_int8_32x16x32_t16_pe16@496" "matmul_int8_32x64x32_k64_pe16@644"
-                  "matmul_int8_32x64x32_t16_pe16_l2acc@1891")
+    # reads the next Move's tile while one writes L2: rung 1 499 -> 496, l2acc 1936 -> 1891; k64 keeps 644. Each mover's
+    # crossing into the L2 as deep as its round trip (mover_crossing_entries), a row a clock where 4 entries gave half:
+    # rung 1 496 -> 491, k64 644 -> 624, l2acc 1891 -> 1896 (its fills meet the Combiner's rows at the banks more often).
+    foreach(_rung "matmul_int8_32x16x32_t16_pe16@491" "matmul_int8_32x64x32_k64_pe16@624"
+                  "matmul_int8_32x64x32_t16_pe16_l2acc@1896")
         string(REPLACE "@" ";" _r "${_rung}")
         list(GET _r 0 _file)
         list(GET _r 1 _clocks)
@@ -151,16 +153,17 @@ if(KPU_BUILD_TESTS)
         set_tests_properties(kpu_run_rung_${_file} PROPERTIES LABELS "program;driver;cycle;dmm")
     endforeach()
     # The schedule's rates beside the deck's L2 (#918, docs/plans/space-time-schedule.md §3.4): the k64 rung is named
-    # fill-bound before it runs. Each operand needs a row a clock while its tile streams, and the mover's crossing into
-    # the L2 gives 0.5 (#909's 756 -> 931 on the 16 x 16 array); the two fills together need 2 rows a clock of the L2's write ports,
-    # which take 1. The reads, two rows a clock, are within the L2's.
+    # fill-bound before it runs. Each operand needs a row a clock while its tile streams, and a mover alone gives it: its
+    # crossing into the L2 is as deep as its round trip (mover_crossing_entries; 4 entries gave 0.5, #909's 756 -> 931 on
+    # the 16 x 16 array). The two fills together need 2 rows a clock of the L2's write ports, which take 1. The reads, two
+    # rows a clock, are within the L2's.
     add_test(NAME kpu_run_rung_k64_fill_bound
         COMMAND ${CMAKE_COMMAND}
             -DCMD=$<TARGET_FILE:run>
             -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32x64x32_k64_pe16.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
             -DEXPECT_CODE=0
-            -DMUST_MATCH=reads.A.1,.B.1.a.clock..the.L2.serves.2.*fill-bound:.A.needs.1.row.a.clock.while.a.tile.streams,.the.L2.provides.0.5.*fill-bound:.B.needs.1.row.*fill-bound:.the.two.fills.need.2.rows.a.clock,.the.L2.s.write.ports.take.1
-            -DMUST_NOT_MATCH=read-bound
+            -DMUST_MATCH=reads.A.1,.B.1.a.clock..the.L2.serves.2.*the.L2.fills.1.an.operand:.the.mover.s.one.L2.write.a.clock.*fill-bound:.the.two.fills.need.2.rows.a.clock,.the.L2.s.write.ports.take.1
+            -DMUST_NOT_MATCH=read-bound|fill-bound:.[AB].needs
             -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
     set_tests_properties(kpu_run_rung_k64_fill_bound PROPERTIES LABELS "program;driver;cycle;dmm;schedule")
     add_test(NAME kpu_run_dcsp_needs_a_deployment
@@ -581,12 +584,13 @@ if(KPU_BUILD_TESTS)
                     ${_aflow_m7_pass_collect}/aflow)
         set_tests_properties(aflow_check_pass_selftest PROPERTIES FIXTURES_REQUIRED aflow_m7_pass_collect
                              LABELS "program;driver;cycle;dmm;aflow")
-        # M7 recorded from clock 100: lane 5's stream row, written at 99, is held when the window opens, and its pass
-        # starts it at 101 (CodeRabbit on #1004). The record passes, and the pass self-test's breaks still fail on it.
+        # M7 recorded from clock 88: lane 5's stream row, written at 87, is held when the window opens, and its pass
+        # starts it at 89 (CodeRabbit on #1004; 100, 99 and 101 until each mover's crossing carried a row a clock). The
+        # record passes, and the pass self-test's breaks still fail on it.
         set(_aflow_m7_window ${CMAKE_BINARY_DIR}/tools/kpu-run/runs/aflow_m7_pass_collect_window)
         add_test(NAME kpu_run_aflow_m7_pass_collect_window
             COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
-                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/ladder/m7_pass_collect.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_m7_window}$<SEMICOLON>--aflow$<SEMICOLON>from=100
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/ladder/m7_pass_collect.dcsp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1.json$<SEMICOLON>--run-dir$<SEMICOLON>${_aflow_m7_window}$<SEMICOLON>--aflow$<SEMICOLON>from=88
                 -DEXPECT_CODE=0 -DMUST_MATCH=every.tile.the.machine.left.in.L3,.L2.and.DRAM.matches.L-B
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
         set_tests_properties(kpu_run_aflow_m7_pass_collect_window PROPERTIES FIXTURES_SETUP aflow_m7_window

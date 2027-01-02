@@ -35,6 +35,7 @@ struct L3BmRig {
         L2::Config l2{4, 16, 4, 64, 4, 2, 1};
         std::uint32_t bus_bytes = 64;   // the mover's beat: the L3 tile's
         std::uint32_t tile_buffers = 2; // the mover's: 2 reads the next dense Move's tile ahead
+        std::size_t l2_link = mover_crossing_entries(1.0, 0.25);   // its crossings' entries, as the machine's
     };
 
     Simulator sim;
@@ -67,9 +68,9 @@ struct L3BmRig {
         auto& bm_data = sim.link<Beat>("l3->bm", l3, bm, 2);
         auto& bm_writes = sim.link<Beat>("bm->l3 writes", bm, l3, 2);
         auto& bm_credits = sim.link<SlotCredit>("l3 credits to bm", l3, bm, o.l3_slots);
-        auto& l2_writes = sim.crossing<L2RowWrite>("bm->l2 writes", bm, l2, 4);
-        auto& l2_reads = sim.crossing<L2RowRead>("bm->l2 reads", bm, l2, 4);
-        auto& l2_data = sim.crossing<L2RowData>("l2->bm", l2, bm, 4);
+        auto& l2_writes = sim.crossing<L2RowWrite>("bm->l2 writes", bm, l2, o.l2_link);
+        auto& l2_reads = sim.crossing<L2RowRead>("bm->l2 reads", bm, l2, o.l2_link);
+        auto& l2_data = sim.crossing<L2RowData>("l2->bm", l2, bm, o.l2_link);
         auto& l2_credits = sim.crossing<SlotCredit>("l2 credits", l2, bm, o.l2.slots, 2, 2);
         channel.connect(requests, responses);
         dma.connect(requests, responses, loads, ejects, credits);

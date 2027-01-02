@@ -66,8 +66,15 @@ fills no longer wait. The t16 rungs keep their clocks, 499 and 1936. The paragra
 
 With the BlockMover's second tile buffer (`include/sw/kpu/cycle/compute/block_mover.hpp`), a mover reads the next
 Move's tile from L3 while it writes the current one's rows into L2, so a Move no longer waits for the one before it to
-end before its L3 read starts. Rung 1 takes 496 clocks, not 499, and l2acc 1891, not 1936. The k64 rung keeps 644.
+end before its L3 read starts. Rung 1 took 496 clocks, not 499, and l2acc 1891, not 1936. The k64 rung kept 644.
 Every rung keeps L-B's values.
+
+Each mover's crossing into the L2 now has as many entries as its round trip holds (`mover_crossing_entries` in
+`block_mover.hpp`). A row waits up to 2 L2 edges (8 KPU clocks) to be seen and its credit 2 KPU clocks to come back,
+so it takes 10 entries, where 4 held a mover to half a row a clock. A mover filling alone now writes a row a clock, and
+the L2's write ports, one row a clock for both fills, are what bound A and B together. Rung 1 takes 491 clocks, k64
+624 and l2acc 1896. On l2acc the faster fills meet the Combiner's rows at the banks more often, and it is 5 clocks
+slower.
 
 The L2's bank placement, measured on the rungs (#891 step 4; `docs/plans/result-path.md` §3.4;
 `test_cycle_l2_bank_placement` pins the numbers). Every L2 slot starts at bank 0 today: slot s's row k is in bank
@@ -76,23 +83,23 @@ clocks a request waited for its bank's port; write waits are KPU clocks a whole 
 
 | program | base bank | KPU clocks | bank conflicts (banks 0-3) | of them, result rows | Combiner write waits |
 |---|---|---|---|---|---|
-| rung 1 (`32x16x32_t16_pe16`) | 0 | 496 | 18 (4 3 4 7) | 16 | 15 |
-| | s mod 4 | 491 | 20 (9 2 5 4) | 15 | 10 |
-| rung 2, k64 | 0 | 644 | 1 (0 1 0 0) | 0 | 0 |
-| | s mod 4 | 644 | 1 (1 0 0 0) | 0 | 0 |
-| rung 2, l2acc | 0 | 1891 | 95 (37 14 29 15) | 16 | 15 |
-| | s mod 4 | 1916 | 110 (25 22 31 32) | 15 | 10 |
+| rung 1 (`32x16x32_t16_pe16`) | 0 | 491 | 31 (7 3 3 18) | 20 | 17 |
+| | s mod 4 | 491 | 34 (2 3 8 21) | 19 | 15 |
+| rung 2, k64 | 0 | 624 | 2 (0 2 0 0) | 0 | 0 |
+| | s mod 4 | 624 | 2 (1 0 1 0) | 0 | 0 |
+| rung 2, l2acc | 0 | 1896 | 130 (47 18 35 30) | 20 | 17 |
+| | s mod 4 | 1891 | 126 (30 13 29 54) | 19 | 15 |
 
-On l2acc, the base-0 conflicts are mostly the BlockMover's writes (52), and bank 0 holds 37 of the 95. The skew
-spreads them over the banks, but the total does not fall. The result rows' conflicts barely move (16 to 15): two
+On l2acc, the base-0 conflicts are mostly the BlockMover's writes (90), and bank 0 holds 47 of the 130. The skew
+spreads them over the banks, but the total barely falls. The result rows' conflicts barely move (20 to 19): two
 tiles' rows reach the L2 at up to one a KPU clock, which is the L2's whole write capacity (4 banks, 1 write port
-each, at 250 MHz). Whichever bank a row goes to, it meets another write there. The skew gains 5 clocks on rung 1
-and loses 25 on l2acc (1.3%), so the measurement does not ask for a placement change. The cost that remains is the write
+each, at 250 MHz). Whichever bank a row goes to, it meets another write there. The skew leaves rung 1 at 491 clocks
+and gains 5 on l2acc (0.3%), so the measurement does not ask for a placement change. The cost that remains is the write
 capacity at the interleave's peak, which the plan keeps fixed (decision 3).
 
-On k64 (one vector an L2 row): at base 0, 48 of the 54 are the Writebacks' reads, 50 of all waiting for bank 0, and
-6 the BlockMover's writes; at s mod 4, 32 are the Streamer's own A and B reads meeting in one bank, and 48 the
-Writebacks'. The run keeps its read delay (no L1Fault), but it is the contention the bank plan's layout removes.
+On k64 (one vector an L2 row), both placements leave 2 conflicts, both the Writebacks' reads (bank 1 at base 0,
+banks 0 and 2 at s mod 4). The Streamer's A and B reads and the BlockMover's writes wait for no bank, and the run
+keeps its read delay (no L1Fault).
 
 This measures today's model: 4 banks with 2 read ports and 1 write port each. The second read port is why the
 Streamer's A and B rows never conflict, even though row k of each is in bank k mod 4. Such a bank is not a 250 MHz

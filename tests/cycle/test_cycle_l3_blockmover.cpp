@@ -203,6 +203,50 @@ TEST_CASE("The second tile buffer reads the next transposed Move's tile while th
     CHECK(second_done[2] + 4 <= second_done[1]);
 }
 
+TEST_CASE("A mover filling the L2 alone writes a row a clock: its crossing is deep enough for the round trip",
+          "[cycle][l3][blockmover][crossing]") {
+    // One dense 64-row Move of 64-byte rows, the mover the L2's only writer, so its 4 banks take its 4 rows an L2
+    // clock: only the crossing can hold it below a row a clock. A push waits up to 2 L2 edges (8 KPU clocks) to be
+    // seen and its credit 2 KPU clocks to come back, so 4 entries carried half a row a clock and the machine's
+    // depth (mover_crossing_entries) carries one.
+    constexpr std::uint32_t kRows = 64, kBytes = kRows * 64;
+    std::vector<std::uint8_t> a(kBytes);
+    for (std::uint32_t i = 0; i < kBytes; ++i) a[i] = static_cast<std::uint8_t>(i * 7 + (i >> 6));
+    const L3Program l3p{l3_load(0, kDram, kBytes), l3_read(0, kBytes), l3_write(1, kBytes),
+                        l3_store(1, kDram + 0x10000, kBytes), l3_release(0), l3_release(1)};
+    L2Action wb = l2_writeback_dense(0, tile(MatrixID::A, 0), kBytes, kRows, 64, 1);
+    wb.l3_slot = 1;
+    const L2Program l2p{l2_move_dense(0, tile(MatrixID::A, 0), 0, kRows, 64, 1, false), wb,
+                        l2_release(0, tile(MatrixID::A, 0))};
+    CHECK(mover_crossing_entries(1.0, 0.25) == 10);
+    CHECK(mover_crossing_entries(1.0, 0.5) == 6);     // 2 x 2 + 2 into the L2, 2 + 2 x 2 back
+    CHECK(mover_crossing_entries(2.0, 0.25) == 18);   // 2 x 8 + 2
+    CHECK_THROWS_WITH(mover_crossing_entries(1.0, 0.0), ContainsSubstring("the clocks must be positive"));
+    double rate[2] = {0, 0};
+    for (const std::size_t link : {std::size_t{4}, mover_crossing_entries(1.0, 0.25)}) {
+        CAPTURE(link);
+        L3BmRig::Options o;
+        o.l3_slot_bytes = kBytes;
+        o.l2.rows_per_slot = kRows;
+        o.l2_link = link;
+        L3BmRig r(l3p, l2p, o);
+        r.channel.preload(kDram, a);
+        REQUIRE(r.sim.run_until_idle(kLimit));
+        CHECK(r.channel.peek(kDram + 0x10000, kBytes) == a);
+        const auto& move = r.bm.spans().at(0);
+        REQUIRE(move.completed);
+        const auto data = std::find_if(move.causes.begin(), move.causes.end(),
+                                       [](const Cause& c) { return c.gate == Gate::Data; });
+        REQUIRE(data != move.causes.end());
+        // From the Move's first beat to its end: the tile's 64 rows into the L2.
+        const double clocks = double(*move.completed) - double(r.kpu.first_after(data->at) - 1);
+        rate[link == 4 ? 0 : 1] = kRows / clocks;
+    }
+    CAPTURE(rate[0], rate[1]);
+    CHECK(rate[0] < 0.55);   // 4 entries: about half a row a clock
+    CHECK(rate[1] > 0.99);   // the machine's: a row a clock, the mover's one L2 write (9 entries: 0.93)
+}
+
 TEST_CASE("A BlockMover has one or two tile buffers", "[cycle][l3][blockmover][prefetch]") {
     const L2Program l2p{l2_move_dense(0, tile(MatrixID::A, 0), at(0), 16, 16, 1, false), l2_release(0, tile(MatrixID::A, 0))};
     for (const std::uint32_t bad : {0u, 3u}) {

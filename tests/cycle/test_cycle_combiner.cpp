@@ -877,9 +877,10 @@ TEST_CASE("The drain check is sound (#1018): every sequence whose results overfl
         for (std::uint32_t i = 0; i < len; ++i) s.push_back(Shape{dims[1 + next(3)], dims[1 + next(3)], dims[next(4)]});
         const SeqL2 l2{1 + next(2), 160, 512, links[next(4)]};
         const ResultDrain drain{8, 32, l2.result_link, l2.banks, 1, 16, 0.25};   // seq()'s L2: 16-row slots
-        const bool refuse = !receiver_drain_refusal(shaped(s), drain).empty();
-        refused += refuse;
         Seq q = seq(s, -1, l2);
+        // At the rig Streamer's own clocks (Streamer::timing), as run_distributed replays a node's.
+        const bool refuse = !receiver_drain_refusal(q.cmds, drain, {}, Streamer::timings(q.cmds, q.r->st.config())).empty();
+        refused += refuse;
         bool overflow = false, idle = false;
         std::string other;
         try {

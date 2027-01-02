@@ -73,6 +73,7 @@
 #include <sw/kpu/cycle/memory/l3_program.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -86,6 +87,26 @@
 namespace sw::kpu::cycle {
 
 // A pivot a permuted Move read from L3 names no row it may swap with: the program's data is wrong.
+// The entries a BlockMover's crossings into and out of the L2 need to carry one row a KPU clock, the mover's rate
+// (one L2 write or read a clock), with no push waiting for a credit. An entry is held for the crossing's longest
+// round trip: seen at the receiver's `sync`-th edge strictly after its push, at most sync of its periods later, and
+// its credit back at the sender's `credit_sync`-th edge strictly after the pop, at most credit_sync of the sender's
+// periods later (link.hpp). The L2 pops a landed row at once when its bank's port is free (4 banks take a mover's
+// 4 rows an L2 clock), so the round trip is all the crossing holds an entry for. At 1 GHz and 250 MHz with two-flop
+// synchronizers: 2 L2 clocks and 2 KPU clocks, 10 KPU clocks, 10 entries each way. With 4, a mover filled half a row
+// a clock, whatever the L2's banks could take.
+inline std::size_t mover_crossing_entries(double kpu_ghz, double l2_ghz, std::size_t sync = 2,
+                                          std::size_t credit_sync = 2) {
+    if (!(kpu_ghz > 0) || !(l2_ghz > 0))
+        throw std::invalid_argument("cycle::mover_crossing_entries: the clocks must be positive");
+    const double ratio = kpu_ghz / l2_ghz;   // KPU clocks an L2 clock
+    // Into the L2 (the writes, the Writebacks' reads): sync L2 periods there, credit_sync KPU periods back. Out of it
+    // (the read data): sync KPU periods there, credit_sync L2 periods back, at the same one row a KPU clock.
+    const double into = double(sync) * ratio + double(credit_sync);
+    const double out = double(sync) + double(credit_sync) * ratio;
+    return static_cast<std::size_t>(std::ceil(std::max(into, out) - 1e-9));
+}
+
 class BlockMoverFault : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
