@@ -30,6 +30,14 @@
 // n % pool, for the n-th tile of its stream; the reads it serves are its consumers: a feed, plus the
 // push onward when there is a node beyond.
 //
+// THE L2 BANK GROUPS (docs/plans/l2-bank-architecture.md §3.2, Design B, step 4): on a deck whose L2 is built in bank
+// groups (compute_tile.l2.sram), each slot is in a group of the hardware's, and the program chooses its slots from
+// them. A's slots are group 0's, B's group 1's, so a command's two operands are read through different banks' read
+// ports and filled through different write ports. The accumulators, the init and the epilogue's vectors (the result
+// path: the Combiner's writes, its reads of a partial or an init, the drain's reads) take the other groups' slots,
+// alternating group by group, so consecutive chains' C tiles are in different groups. The layout below is the
+// program's logical one; l2_phys maps it onto the deck's slots (the identity without groups).
+//
 // THE INIT (#759; the flat generator's --init): each C tile's chain may open from an init, `call gemm(a, b) init d`.
 //   bias-row  b[j] (a vector of C's width, in C's number system) enters each mesh column at its north edge node
 //             with B, and moves south one hop at a time on its own channel. Node (r, c) holds its b tiles, each
@@ -50,6 +58,7 @@
 #include <sw/kpu/program/platform/deployment_spec.hpp>
 #include <sw/kpu/program/platform/mesh_layout.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -204,21 +213,58 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
         return fail("l2_buffers " + std::to_string(g.l2_buffers) + ": 1 to 64 rounds");
     const auto bufs = static_cast<Dim>(g.l2_buffers);
     const auto l2_need = [&](Dim x, Dim y) -> Dim { return bufs * ((g.stage_a ? x * Kt : x) + y + x * y) + L2X; };
+    // The deck's bank groups (above): each group's slots, in slot order. A takes group 0's, B group 1's, and the
+    // result path every other group's, interleaved: the first slot of each, then the second of each, and so on.
+    const auto& sram = d.cluster->compute_tile.l2.sram;
+    std::vector<std::uint32_t> in_a, in_b, in_res;
+    if (sram) {
+        Dim groups = 0;
+        for (const Dim s : sram->slot_groups) groups = std::max(groups, s + 1);
+        if (groups < 3)
+            return fail("the L2's slots are in " + std::to_string(groups) + " bank groups: A, B and the results take one "
+                        "each at least (docs/plans/l2-bank-architecture.md §3.2)");
+        std::vector<std::vector<std::uint32_t>> in(groups);
+        for (std::size_t s = 0; s < sram->slot_groups.size(); ++s) in[sram->slot_groups[s]].push_back(static_cast<std::uint32_t>(s));
+        in_a = in[0];
+        in_b = in[1];
+        for (std::size_t q = 0, more = 1; more; ++q) {
+            more = 0;
+            for (Dim gi = 2; gi < groups; ++gi)
+                if (q < in[gi].size()) {
+                    in_res.push_back(in[gi][q]);
+                    more = 1;
+                }
+        }
+    }
+    // Whether a sub-block's slots fit the L2: in all, or each role in its groups.
+    const auto l2_fits = [&](Dim x, Dim y) {
+        if (!sram) return l2_need(x, y) <= l2;
+        return bufs * (g.stage_a ? x * Kt : x) <= in_a.size() && bufs * y <= in_b.size() &&
+               bufs * x * y + L2X <= in_res.size();
+    };
+    const auto l2_room = [&](Dim x, Dim y) {
+        if (!sram) return std::to_string(l2_need(x, y)) + " L2 slots";
+        return std::to_string(bufs * (g.stage_a ? x * Kt : x)) + " of A's group's L2 slots, " + std::to_string(bufs * y) +
+               " of B's and " + std::to_string(bufs * x * y + L2X) + " of the result groups'";
+    };
+    const std::string l2_has = !sram ? std::to_string(l2)
+                                     : std::to_string(in_a.size()) + ", " + std::to_string(in_b.size()) + " and " +
+                                           std::to_string(in_res.size());
     Dim sa = g.sub_rows, sb = g.sub_cols;
     if (sa == 0)   // the largest that fits, the squarest of those, the taller of those
         for (Dim x = 1; x <= a; ++x)
             for (Dim y = 1; y <= b; ++y) {
-                if (a % x != 0 || b % y != 0 || l2_need(x, y) > l2) continue;
+                if (a % x != 0 || b % y != 0 || !l2_fits(x, y)) continue;
                 const auto skew = [](Dim u, Dim v) { return u > v ? u - v : v - u; };
                 if (x * y > sa * sb || (x * y == sa * sb && (skew(x, y) < skew(sa, sb) || (skew(x, y) == skew(sa, sb) && x > sa)))) {
                     sa = x;
                     sb = y;
                 }
             }
-    if (sa == 0 || l2_need(sa, sb) > l2)
-        return fail("a compute tile needs " + std::to_string(l2_need(sa ? sa : 1, sb ? sb : 1)) + " L2 slots for " +
+    if (sa == 0 || !l2_fits(sa, sb))
+        return fail("a compute tile needs " + l2_room(sa ? sa : 1, sb ? sb : 1) + " for " +
                     (sa ? "a " + std::to_string(sa) + "x" + std::to_string(sb) : std::string("even a 1x1")) +
-                    " sub-block, and it has " + std::to_string(l2));
+                    " sub-block, and it has " + l2_has);
     const bool sub = sa < a || sb < b;
     // Each A tile's feeds at a node: one per sub-block column (one when staged); each B tile's: one per sub-block row.
     const auto nA = static_cast<std::uint32_t>(g.stage_a ? 1 : b / sb), nB = static_cast<std::uint32_t>(a / sa);
@@ -280,6 +326,11 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
         return ACC + static_cast<std::uint32_t>((bi % bufs) * sa * sb + il * sb + jl);
     };
     const std::uint32_t L2E = L2I + (any_init ? 2 : 0);
+    // The logical layout onto the deck's slots (THE L2 BANK GROUPS, above): A's [0, LA) onto group 0's slots, B's
+    // [LA, ACC) onto group 1's, and the accumulators, the init and the vectors [ACC, L2I + L2X) onto the result groups'.
+    std::vector<std::uint32_t> l2_phys;
+    for (std::uint32_t s = 0; s < L2I + L2X; ++s)
+        l2_phys.push_back(!sram ? s : s < LA ? in_a[s] : s < ACC ? in_b[s - LA] : in_res[s - ACC]);
     const Dim mcs = d.memory.controllers.value_or(1), per_mc = d.dma.engines / mcs;
     const Dim inputs = R + C - 1;
     if (inputs > d.dma.engines)
@@ -300,10 +351,15 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
         p.operands.push_back(MeshOperand{v, true, g.n, 1, g.tile, 1, v == "b" ? acc : "int32", "in"});
     const auto node = [&](Dim r, Dim c) { return L->node(r, c); };
     const auto L3s = [](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L3, t, s}; };
-    const auto L2s = [](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L2, t, s}; };
+    const auto L2s = [&](Dim t, std::uint32_t s) { return SlotRef{SlotRef::Pool::L2, t, l2_phys.at(s)}; };
     const auto pool = [](std::uint32_t base, std::uint32_t n) {
         std::vector<std::uint32_t> v;
         for (std::uint32_t i = 0; i < n; ++i) v.push_back(base + i);
+        return v;
+    };
+    const auto l2_pool = [&](std::uint32_t base, std::uint32_t n) {   // an L2 channel's slots, on the deck's
+        std::vector<std::uint32_t> v;
+        for (std::uint32_t i = 0; i < n; ++i) v.push_back(l2_phys.at(base + i));
         return v;
     };
     std::map<std::string, std::size_t> proc;                  // process -> index
@@ -541,11 +597,11 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                     }
             }
             // Feeds into the compute tile: A to its LA slots, B after them (each read by a sub-block's calls).
-            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, pool(0, LA), 0);
+            const std::size_t fa = channel("fa" + sfx, mover(Role::FeedA, t), MeshChannel::To::L2, t, 0, 0, l2_pool(0, LA), 0);
             const std::size_t fb = channel("fb" + sfx, mover(Role::FeedB, t), MeshChannel::To::L2, t, 0, 0,
-                                           pool(LA, NB), 0);
+                                           l2_pool(LA, NB), 0);
             const std::size_t cc = channel("cc" + sfx, ProcessId{Role::Compute, t, 0, 0}, MeshChannel::To::L2, t, 0, 0,
-                                           pool(ACC, NACC), 0);
+                                           l2_pool(ACC, NACC), 0);
             const std::size_t dc = channel("dc" + sfx, mover(Role::Drain, t), MeshChannel::To::L3, t, 0, 0, pool(C0, pc), 0);
             // The epilogue's vectors of chain n (its column's tiles), into the second round's slots when n is odd.
             const auto feed_vecs = [&](std::size_t fx, Dim n) {
@@ -566,7 +622,7 @@ inline DistributedProgram generate_distributed_gemm(const DistributedGemm& g, co
                 for (std::uint32_t e = 0; e < nv; ++e) v.push_back(L2s(t, L2E + static_cast<std::uint32_t>(n % 2) * nv + e));
                 return v;
             };
-            const std::size_t fx = L2X ? channel("fx" + sfx, mover(Role::FeedX, t), MeshChannel::To::L2, t, 0, 0, pool(L2I, L2X), 0)
+            const std::size_t fx = L2X ? channel("fx" + sfx, mover(Role::FeedX, t), MeshChannel::To::L2, t, 0, 0, l2_pool(L2I, L2X), 0)
                                        : kNoChannel;
             // The init into L2: bm.x feeds each chain's init into one of two slots, in the order the chains open,
             // and with it the chain's epilogue vectors when the gemm reads them. A drain's are fed after every

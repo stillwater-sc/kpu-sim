@@ -127,6 +127,23 @@ tiles in C0 and C1 alternately is the allocation's job (the plan's step 4). A pr
 (the single-tile rungs put A in slot 0 and B in slot 1) is refused before it runs, because one group serves 1 of
 the 2 rows an array clock the two operands need.
 
+The generator now does that allocation (the plan's step 4). On a deck with groups, `kpu-csp-gen` takes A's slots
+from group A, B's from group B, and the accumulators from C0 and C1 alternately (slots 4, 6, 5, 7), with the
+init and the epilogue's vectors after them. The same gemms, each written for its deck:
+
+| gemm | KPU clocks, 4 x 2R1W | KPU clocks, 16 x 1R1W in groups | bank conflicts in groups | on another stream's access |
+|------|---------------------:|--------------------------------:|--------------------------|---------------------------:|
+| 4, tile 4 | 148 | 144 | 0 | 0 |
+| 32, tile 16, `--l2-buffers 1` | 867 | 824 | 16: writeback reads 4, partial reads 12 | 0 |
+| 32, tile 16, `--l2-buffers 2` | 667 | 591 | 4: writeback reads 4 | 0 |
+| k64 | 624 | 624 | 4: writeback reads 4 | 0 |
+| l2acc | 1896 | 1911 | 40: writeback reads 4, partial reads 36 | 0 |
+
+No stream waits for another stream's access. The l2acc file above, with C in slots 4-7 in order, had 12 such waits.
+The conflicts left are each read's own rows: a partial or a Writeback asks for a tile's 16 rows at once, and its
+group's 4 banks serve them 4 a clock. That rate is why l2acc is still 15 clocks slower than on 2R1W banks, whose 8
+read ports serve a partial in half the clocks. `test_cycle_l2_bank_groups` pins these numbers.
+
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).
 

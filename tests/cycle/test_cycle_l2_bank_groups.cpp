@@ -20,15 +20,19 @@
 #include <sw/kpu/cycle/simulator.hpp>
 #include <sw/kpu/cycle/system/run_distributed.hpp>
 #include <sw/kpu/cycle/system/schedule_rates.hpp>
+#include <sw/kpu/program/csp/gen/distributed_gemm.hpp>
 #include <sw/kpu/program/csp/lang/distributed_text.hpp>
 #include <sw/kpu/program/platform/deployment_json.hpp>
 
+#include <array>
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -63,6 +67,58 @@ std::string l2b_with(const std::string& from, const std::string& to) {
 DistributedRun run(const std::string& program, const std::string& deck_name) {
     const dist::DistributedProgram p = dist::lang::parse_distributed(source("tests/program/csp2/" + program));
     return run_distributed(p, deck(deck_name), dist::distributed_inputs(p, 5), DmmOptions{}, 10'000'000'000);
+}
+
+// A program's run on a deck: its clocks, every bank's conflicts by who waited, and the conflicts where one stream
+// waited for another's access: an access that stalled, and the access its bank's port served in its last stalled
+// clock was of another client or slot. A stream's own rows queued at its group's banks (a partial's 16 rows
+// requested at once, 4 a clock) are not one.
+struct Measured {
+    DistributedRun run;
+    std::array<std::uint64_t, L2::kWaiters> waited{};
+    std::uint64_t stalls = 0;
+    std::uint64_t crossed = 0;
+};
+
+struct Accesses : L2::Observer {
+    std::vector<L2::Access> all;
+    void on_access(const L2::Access& a) override { all.push_back(a); }
+};
+
+Measured measure(const dist::DistributedProgram& p, const std::string& deck_name) {
+    Measured m;
+    Accesses seen;
+    DistributedHooks hooks;
+    hooks.before = [&](DmmMachine& machine) { machine.node(0).l2().observe(&seen); };
+    hooks.after = [&](DmmMachine& machine, const DistributedPlan&, const std::vector<std::size_t>&) {
+        machine.node(0).l2().observe(nullptr);
+        for (const L2::BankStats& b : machine.node(0).l2().banks()) {
+            m.stalls += b.stalls;
+            for (std::size_t w = 0; w < L2::kWaiters; ++w) m.waited[w] += b.waited[w];
+        }
+    };
+    m.run = run_distributed(p, deck(deck_name), dist::distributed_inputs(p, 5), DmmOptions{}, 10'000'000'000, &hooks);
+    std::map<std::tuple<std::uint32_t, bool, Cycle>, const L2::Access*> at;   // (bank, write, served) -> the access
+    for (const L2::Access& a : seen.all) at[{a.bank, a.write, a.served}] = &a;   // 1R1W: one of each a bank a clock
+    for (const L2::Access& a : seen.all) {
+        if (a.stalls == 0) continue;
+        const auto o = at.find({a.bank, a.write, a.last_stall});
+        if (o != at.end() && (o->second->client != a.client || o->second->slot != a.slot)) ++m.crossed;
+    }
+    return m;
+}
+
+std::string conflicts(const Measured& m) {
+    std::ostringstream o;
+    o << m.stalls << " (";
+    const char* sep = "";
+    for (std::size_t w = 0; w < L2::kWaiters; ++w)
+        if (m.waited[w]) {
+            o << sep << L2::to_string(static_cast<L2::Waiter>(w)) << " " << m.waited[w];
+            sep = ", ";
+        }
+    o << "), " << m.crossed << " of them on another stream's access";
+    return o.str();
 }
 
 }  // namespace
@@ -265,4 +321,85 @@ TEST_CASE("L2 bank groups: the rungs with A and B in different groups keep L-B's
         CHECK(b.kpu_cycles == g.l2b);
         CHECK(a.kpu_cycles == g.plain);
     }
+}
+
+TEST_CASE("L2 bank groups: the generator places A, B and the results in their groups", "[cycle][l2][groups][gen]") {
+    // Plan step 4 (§3.2): on the grouped deck, A's slots are group A's (0-1), B's group B's (2-3), and the
+    // accumulators alternate C0 (4-5) and C1 (6-7), so consecutive chains' C tiles are in different groups.
+    namespace gen = dist::gen;
+    struct Case {
+        const char* name;
+        gen::DistributedGemm g;
+        Cycle clocks;
+    };
+    const auto gemm = [](std::uint32_t m, std::uint32_t n, std::uint32_t k, std::uint32_t tile, std::uint32_t tile_k, int bufs) {
+        gen::DistributedGemm g;
+        g.m = m;
+        g.n = n;
+        g.k = k;
+        g.tile = tile;
+        g.tile_k = tile_k;
+        g.l2_buffers = bufs;
+        return g;
+    };
+    for (const Case& c : {Case{"4 t4", gemm(4, 4, 4, 4, 0, 1), 144}, Case{"32 t16 l2b1", gemm(32, 32, 32, 16, 0, 1), 824},
+                          Case{"32 t16 l2b2", gemm(32, 32, 32, 16, 0, 2), 591},
+                          Case{"k64", gemm(32, 32, 64, 16, 64, 1), 624}, Case{"l2acc", gemm(32, 32, 64, 16, 0, 1), 1911}}) {
+        CAPTURE(c.name);
+        const dist::DistributedProgram p = gen::generate_distributed_gemm(c.g, deck("kpu_dmm_1x1_l2b.json"));
+        CHECK(receiver_refusal(p, deck("kpu_dmm_1x1_l2b.json")).empty());
+        const Measured b = measure(p, "kpu_dmm_1x1_l2b.json");
+        REQUIRE(b.run.ok);
+        CHECK(b.run.mismatches.empty());
+        std::cout << c.name << ": " << b.run.kpu_cycles << " clocks in groups, bank conflicts " << conflicts(b) << "\n";
+        CHECK(b.run.kpu_cycles == c.clocks);
+        CHECK(b.waited[static_cast<std::size_t>(L2::Waiter::StreamerRead)] == 0);
+        CHECK(b.waited[static_cast<std::size_t>(L2::Waiter::MoverWrite)] == 0);
+        CHECK(b.crossed == 0);   // no stream waits for another's access: each is in a group of its own
+        // Each L2 channel's slots in its operand's group; the accumulators alternating C0 and C1.
+        const DeviceSpecification l2b = deck("kpu_dmm_1x1_l2b.json");
+        const std::vector<std::uint32_t>& groups = l2b.cluster->compute_tile.l2.sram->slot_groups;
+        for (const dist::MeshChannel& ch : p.channels) {
+            if (ch.to != dist::MeshChannel::To::L2) continue;
+            CAPTURE(ch.name);
+            for (std::size_t q = 0; q < ch.slots.size(); ++q) {
+                const std::uint32_t in = groups.at(ch.slots[q]);
+                if (ch.name == "fa0") CHECK(in == 0);
+                if (ch.name == "fb0") CHECK(in == 1);
+                if (ch.name == "cc0") CHECK(in == 2 + q % 2);   // C0, C1, C0, ...
+            }
+        }
+    }
+    // The contrast: rung 2's l2acc file, C in slots 4-7 in order (4 and 5 both in C0), meets itself across chains.
+    const Measured old = measure(dist::lang::parse_distributed(source("tests/program/csp2/matmul_int8_32x64x32_t16_pe16_l2acc.csp")),
+                                 "kpu_dmm_1x1_l2b.json");
+    REQUIRE(old.run.ok);
+    std::cout << "l2acc, C in slots 4-7 in order: " << old.run.kpu_cycles << " clocks, bank conflicts " << conflicts(old) << "\n";
+    CHECK(old.crossed > 0);
+    CHECK(old.run.kpu_cycles == 1944);
+}
+
+TEST_CASE("L2 bank groups: the generator refuses what the deck's groups cannot hold", "[cycle][l2][groups][gen]") {
+    namespace gen = dist::gen;
+    gen::DistributedGemm g;
+    g.m = 32;
+    g.n = 32;
+    g.k = 48;
+    g.tile = 16;
+    // A staged panel of 3 k tiles needs 3 of A's slots. The 8 slots hold it in all (3 + 1 + 1), group A's 2 do not.
+    g.stage_a = true;
+    CHECK_NOTHROW(gen::generate_distributed_gemm(g, deck("kpu_dmm_1x1.json")));
+    CHECK_THROWS_WITH(gen::generate_distributed_gemm(g, deck("kpu_dmm_1x1_l2b.json")),
+                      ContainsSubstring("needs 3 of A's group's L2 slots, 1 of B's and 1 of the result groups' for even a 1x1 "
+                                        "sub-block, and it has 2, 2 and 4"));
+    // The sub-block the generator picks fits each role's groups: 2 x 2 C tiles need 4 result slots, C0's and C1's.
+    g.stage_a = false;
+    g.k = 32;
+    const dist::DistributedProgram p = gen::generate_distributed_gemm(g, deck("kpu_dmm_1x1_l2b.json"));
+    for (const dist::MeshChannel& ch : p.channels)
+        if (ch.name == "cc0") CHECK(ch.slots == std::vector<std::uint32_t>{4, 6, 5, 7});
+    // Fewer than three groups: A, B and the results cannot each have one.
+    DeviceSpecification two = deck("kpu_dmm_1x1_l2b.json");
+    two.cluster->compute_tile.l2.sram->slot_groups = {0, 0, 0, 0, 1, 1, 1, 1};
+    CHECK_THROWS_WITH(gen::generate_distributed_gemm(g, two), ContainsSubstring("in 2 bank groups: A, B and the results"));
 }

@@ -1,7 +1,7 @@
 # The L2's bank architecture: SRAM macros, bank groups and contention-free placement
 
 **Date:** 2026-12-16
-**Status:** In Progress (Design B decided 2027-01-01; steps 2 and 3 built)
+**Status:** In Progress (Design B decided 2027-01-01; steps 2 to 4 built: the gemm generator's allocation)
 
 Relates to #891 (step 4 measured the current model; this plan replaces that model with physical SRAMs).
 Background: `docs/plans/banked-l2-at-lca.md` (the current bank model), `docs/01-architecture/memory-hierarchy-roles.md`
