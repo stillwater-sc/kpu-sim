@@ -1378,7 +1378,12 @@ inline std::string l2_bank_refusal(const StreamerProgram& cmds, const L2::Config
     for (std::size_t i = 0; i < cmds.size(); ++i) {
         const StreamerCommand& c = cmds[i];
         if (c.pass || c.a.lanes == 0 || c.b.lanes == 0) continue;
-        const std::uint32_t ga = l2.slot_groups.at(c.a.slot), gb = l2.slot_groups.at(c.b.slot);
+        // A slot the L2 does not have: refused, not an exception (CodeRabbit on #1068; receiver_refusal's program
+        // overload does not run check_distributed, which bounds the slots first).
+        if (c.a.slot >= l2.slot_groups.size() || c.b.slot >= l2.slot_groups.size())
+            return "command " + std::to_string(i) + " reads L2 slots " + std::to_string(c.a.slot) + " and " +
+                   std::to_string(c.b.slot) + ", outside the L2's " + std::to_string(l2.slot_groups.size()) + " slots";
+        const std::uint32_t ga = l2.slot_groups[c.a.slot], gb = l2.slot_groups[c.b.slot];
         if (ga != gb) continue;
         std::ostringstream why;
         why << "command " << i << " reads A from L2 slot " << c.a.slot << " and B from slot " << c.b.slot

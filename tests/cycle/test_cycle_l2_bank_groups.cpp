@@ -231,6 +231,9 @@ TEST_CASE("L2 bank groups: a program whose A and B share a group is refused befo
     CHECK_THAT(l2_bank_refusal(cmds, c), ContainsSubstring("both in bank group 0"));
     cmds[0].b.slot = 2;                              // B in group B
     CHECK(l2_bank_refusal(cmds, c).empty());
+    cmds[0].b.slot = 8;                              // past the L2's 8 slots: a refusal, not an exception
+    CHECK_THAT(l2_bank_refusal(cmds, c), ContainsSubstring("outside the L2's 8 slots"));
+    cmds[0].b.slot = 2;
     cmds[0].b.slot = 1;
     cmds[0].pass = StreamerCommand::Pass{};                          // a pass reads no operand rows at the array's rate
     CHECK(l2_bank_refusal(cmds, c).empty());
