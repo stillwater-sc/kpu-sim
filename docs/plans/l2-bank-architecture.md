@@ -1,7 +1,7 @@
 # The L2's bank architecture: SRAM macros, bank groups and contention-free placement
 
 **Date:** 2026-12-16
-**Status:** In Progress (Design B decided 2027-01-01; steps 2 to 4 built: the gemm generator's allocation)
+**Status:** In Progress (Design B decided 2027-01-01; steps 2 to 5 built: the allocation and the record's checks)
 
 Relates to #891 (step 4 measured the current model; this plan replaces that model with physical SRAMs).
 Background: `docs/plans/banked-l2-at-lca.md` (the current bank model), `docs/01-architecture/memory-hierarchy-roles.md`
@@ -337,11 +337,16 @@ This is decision 2 (§7).
    - A planning check in `include/sw/kpu/cycle/system/run_distributed.hpp`, `l2_bank_refusal(plan)`, refuses a
      program whose operands share a group, or (Design A) whose fill group is a group being read. csp-gen runs it, as
      it runs `receiver_refusal`.
-5. **The access record.** An `L2Observer` (`on_access(requested, served, bank, index, port, client, slot, row)`) on
-   the L2, and a
-   recorded stream: an aflow version-5 stream, or a record of its own, to be decided in step 5's PR.
-   - `tools/trace/l2_bank_check.py` checks §3.4's invariants on it.
-   - Its self-tests break a clean record for each invariant.
+5. **The access record.** Decided in step 5's PR: the aflow record's `banks` stream (version 6, #390) is the record.
+   It already holds each access as the L2's observer reports it (requested and served clock, bank, port kind,
+   client, slot, row), with the group map in the manifest. So there is no second record and no `l2_bank_check.py`:
+   `tools/trace/aflow_check.py` checks §3.4 on it.
+   - Invariant 1 and 4's bank: A22, with `slot_groups`. Invariant 3: A20.
+   - Invariant 2: A30, each gemm's A and B slots in different groups.
+   - Invariant 5 and the pass bar: A31, every Streamer read and every fill served in the clock it was requested in.
+   - Invariant 4's index is not in the record. `test_cycle_l2_bank_groups` checks the L2's index map (every
+     (bank, index) once).
+   - The self-tests (`test_aflow_check.py`) break a clean record for each.
 6. **The rungs under both designs.** Rungs 1 and 2 (`tests/program/csp2/`) at L-CA on both decks: values match L-B,
    zero Streamer and fill waits, and their clocks recorded in the README.
 7. **The view.** An L2 bank lane per bank, read and write port, per SRAM clock, in the PE-array view or the
@@ -362,10 +367,11 @@ All from the repository's root.
 for deck in l2a l2b; do
   for rung in matmul_int8_32x16x32_t16_pe16 matmul_int8_32x64x32_k64_pe16 matmul_int8_32x64x32_t16_pe16_l2acc; do
     ./build/tools/kpu-run/run --program tests/program/csp2/$rung.csp \
-        --deploy tests/program/deploy/kpu_dmm_1x1_pe16_$deck.json --level cycle-accurate --run-dir build/runs/$deck/$rung &&
-    python3 tools/trace/l2_bank_check.py build/runs/$deck/$rung/l2.bank || echo "FAILED: $rung on $deck"
+        --deploy tests/program/deploy/kpu_dmm_1x1_pe16_$deck.json --level cycle-accurate --run-dir build/runs/$deck/$rung \
+        --aflow on &&
+    python3 tools/trace/aflow_check.py build/runs/$deck/$rung/aflow || echo "FAILED: $rung on $deck"
   done
-done   # every record PASS, 0 violations, no FAILED line (the record's name: step 5)
+done   # every record PASS with A30 and A31 checked, no FAILED line (step 5: the record is aflow's banks stream)
 ```
 
 **Expected outcomes:**

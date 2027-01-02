@@ -1292,16 +1292,48 @@ class AflowCheckSelfTest(unittest.TestCase):
         l2["group"], l2["slot_groups"] = size, [0] * l2["slots"]
 
     def test_a_grouped_map_reads_each_access_in_its_groups_bank(self):
-        # one group of every bank: row k in bank k mod banks, where the fixture's interleave put it
+        # one group of every bank: row k in bank k mod banks, where the fixture's interleave put it. A22 holds; what
+        # fails is A30 alone, since every gemm's A and B are then in the one group.
         self.group(self.b.node["l2"]["banks"])
+        self.fails("A30")
+        code, rep, _ = run(self.b.dir)
+        self.assertIn("A30", rep["checked"])
+        self.assertIn("A31", rep["checked"])
+        self.assertTrue(all("both in bank group 0" in v["message"] for v in rep["violations"]), rep["violations"][:3])
+
+    def test_an_l2_without_groups_is_not_checked_for_A30_A31(self):
         code, rep, err = run(self.b.save())
-        self.assertEqual(code, 0, err or rep["violations"][:5])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("A30", rep["checked"])
+        self.assertNotIn("A31", rep["checked"])
+        self.assertEqual(rep["not_checked"], [])   # an L2 without groups has nothing for them to hold
+
+    def test_a_streamer_read_that_waited_on_a_grouped_l2_fails_A31(self):
+        self.group(self.b.node["l2"]["banks"])
+        a = self.reads_on(0)[3]
+        a["requested"] = a["served"] - 1   # a clock between its request and its service, no stall: A21 holds
+        self.fails("A31", also=("A30", "A25"))   # A25 may see it land before its issue
+
+    def test_a_fill_that_waited_on_a_grouped_l2_fails_A31(self):
+        self.group(self.b.node["l2"]["banks"])
+        a = next(x for x in self.b.banks if x["client"] == ac.MOVER_WRITE)
+        a["requested"] = a["served"] - 2
+        self.fails("A31", also=("A30",))
+
+    def test_a_partial_read_that_waited_on_a_grouped_l2_is_not_A31(self):
+        # Only the operand path is held to no wait: the result path's reads may queue at their group's banks.
+        self.group(self.b.node["l2"]["banks"])
+        a = next((x for x in self.b.banks if x["client"] in (ac.CLIENTS.index("partial read"), ac.WRITEBACK_READ)), None)
+        if a is None:
+            self.skipTest("the fixture has no result-path read")
+        a["requested"] = a["served"] - 1
+        self.fails("A30")
 
     def test_an_access_off_its_groups_bank_fails_A22(self):
         # groups of 2, every slot in group 0: rows 2 and 3 of each 4 belong in banks 0 and 1, not where they were
         self.assertGreater(self.b.node["l2"]["banks"], 2)
         self.group(2)
-        self.fails("A22", also=("A20", "A21"))   # what stays is the accesses of banks 0 and 1, past their ports
+        self.fails("A22", also=("A20", "A21", "A30"))   # banks 0 and 1 past their ports; A and B in one group
 
     def test_a_group_map_that_does_not_say_exits_2(self):
         banks, slots = self.b.node["l2"]["banks"], self.b.node["l2"]["slots"]

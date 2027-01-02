@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The L2's bank-group bar checked on the record (`docs/plans/l2-bank-architecture.md`, step 5).**
+  - The aflow record's `banks` stream is the access record, so step 5 needs no new record and no `l2_bank_check.py`.
+  - `aflow_check.py` adds A30 (each gemm's A and B slots are in different bank groups) and A31 (every Streamer
+    read and every BlockMover fill is served in the L2 clock it was requested in). It checks them on a record
+    whose L2 is in groups. Its self-tests break a clean record for each.
+  - On the grouped deck, the bias-row, accumulate, l2acc and double-buffered gemms all pass. The result path's
+    reads may still queue at their own group's banks.
+
 - **The gemm generator places its L2 slots in the deck's bank groups (`docs/plans/l2-bank-architecture.md`, step 4).**
   - On a deck with `compute_tile.l2.sram`, A's slots come from group 0, B's from group 1, and the result path's
     (the accumulators, the init and the epilogue's vectors) from the other groups, alternating. Consecutive chains'

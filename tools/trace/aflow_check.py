@@ -118,6 +118,10 @@ was not observed (its l2 null) is reported as not checked for them:
                     BlockMover port
     A23 priority    in the clock an access last waited for its bank, the bank's ports of its kind were all taken; a
                     Streamer read's by Streamer reads only (it is served first), a result write's by result writes only
+On an L2 in bank groups (Design B, docs/plans/l2-bank-architecture.md §3.4), two more, checked when every node's is:
+    A30 operands    each gemm's A slot and B slot (its manifest operands) are in different bank groups
+    A31 feed path   every Streamer read and every BlockMover fill (a Move's write) is served in the L2 clock it was
+                    requested in: the operand path never waits for a bank
 
 Version 7 records (#390 step 2) add the L2's slots: every slot-pool operation, in L2 clocks, with the slot's state
 before and after. Two more invariants hold them, under the same rule for a node whose L2 was not observed:
@@ -383,6 +387,12 @@ def load(bundle):
             # #1001: its kind (two kinds are refused with its gates, version 3), and a pass's lanes, [lane, lane + h)
             kinds = [k for k in ("vector", "stream", "pass") if c.get(k) is True]
             by_id[cid]["kind"] = kinds[0] if kinds else "gemm"
+            # The L2 slots a gemm reads its two operands from (A30). _gates refuses an operand that names none.
+            ops = c.get("operands")
+            if isinstance(ops, dict) and not kinds and \
+                    all(_int(c.get(k, 0), 1, 0xFFFF) is not None for k in ("a_lanes", "b_lanes")) and \
+                    all(isinstance(ops.get(g), dict) and _int(ops[g].get("slot"), 0, 0xFFFF) is not None for g in "ab"):
+                by_id[cid]["operand_slots"] = (ops["a"]["slot"], ops["b"]["slot"])
             if c.get("pass") is True:
                 first, h = _int(c.get("lane"), 0, 0xFFFF), _int(c.get("a_lanes", 0), 1, 0xFFFF)
                 if first is None or h is None:
@@ -889,6 +899,7 @@ def check(rec, limit=20):
         rep.not_checked.append("A19: the record carries no schedule map (each node's manifest schedule, tau and u, "
                                "written from #917 on)")
     # A20-A23 when every node is version 6 with its L2 observed; a node without says so (never a pass).
+    grouped = False
     if rec["nodes"] and all(node["L"].banks for node in rec["nodes"]):
         unseen = [node["node"] for node in rec["nodes"] if node["l2"] is None]
         slots = all(node["L"].slots for node in rec["nodes"])
@@ -897,6 +908,8 @@ def check(rec, limit=20):
             rep.not_checked.append(f"{rules}: node(s) {unseen}: the L2 was not observed (l2 null)")
         else:
             rep.checked += ["A20", "A21", "A22", "A23"] + (["A24", "A25"] if slots else [])
+            # A30-A31 hold a grouped L2 (Design B); an L2 without groups has none to hold, so they are not named
+            grouped = all("group" in node["l2"] for node in rec["nodes"])
     if depths:   # A26, the L1 ports: a version-5 record's (one vector a buffer), after the L2's numbers
         rep.checked.append("A26")
     if rec["nodes"] and all(node["L"].slots and node["L"].fires and node["l2"] is not None for node in rec["nodes"]):
@@ -908,6 +921,8 @@ def check(rec, limit=20):
             rep.not_checked.append(f"A29: node(s) {unseen}: the Combiner was not observed (receiver null)")
         else:
             rep.checked.append("A29")
+    if grouped:
+        rep.checked += ["A30", "A31"]
     whole = cut is None and "failure" not in man   # A21: the counters are the stream's sums only on a whole record
     for node in rec["nodes"]:
         _check_node(rep, node, lo, hi, last, limit, end, cut, "failure" in man)
@@ -1136,7 +1151,7 @@ def _causes(bad, ops, acc, fires, cmds, l2):
 
 
 def _check_banks(rep, node, limit, whole):
-    """A0 and A20-A23 on a version-6 node's banks stream; the summary's banks line."""
+    """A0 and A20-A23 on a version-6 node's banks stream, and A30-A31 on a grouped L2; the summary's banks line."""
     n, shape, counts = node["node"], [], defaultdict(int)
     acc = _banks(node["raw"]["banks"], shape)
 
@@ -1204,6 +1219,20 @@ def _check_banks(rep, node, limit, whole):
         s[0] += 1
         s[1] += a["client"] != first
         by_clock[(a["bank"], a["served"], a["kind"])].append(i)
+    if "group" in l2:   # A30-A31: Design B's bar (docs/plans/l2-bank-architecture.md §3.4, invariants 2 and 5)
+        sg = l2["slot_groups"]
+        for cid, c in sorted(node["commands"].items()):   # A30: a gemm's A and B in different groups
+            sa, sb = c.get("operand_slots", (None, None))
+            if sa is None or sa >= len(sg) or sb >= len(sg):   # past the L2: A27's unreadable record, not this
+                continue
+            if sg[sa] == sg[sb]:
+                bad("A30", f"command {cid} reads A from L2 slot {sa} and B from slot {sb}, both in bank group {sg[sa]}: "
+                           f"its two operands' rows meet in the group's {l2['group']} banks")
+        for i, a in enumerate(acc):   # A31: the operand path never waits for a bank
+            if a["client"] in (STREAMER_READ, MOVER_WRITE) and a["requested"] < a["served"]:
+                bad("A31", f"access {i} ({CLIENTS[a['client']]} of slot {a['slot']} row {a['row']}, bank {a['bank']}) "
+                           f"was requested at L2 clock {a['requested']} and served at {a['served']}: on a grouped L2 "
+                           f"the Streamer's reads and the BlockMover's fills are served in the clock they are requested")
     # A20: no bank past its ports in a clock
     for (b, t, kind), (count, _) in sorted(served.items()):
         if count > ports[kind]:
