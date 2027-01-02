@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The gemm generator places its L2 slots in the deck's bank groups (`docs/plans/l2-bank-architecture.md`, step 4).**
+  - On a deck with `compute_tile.l2.sram`, A's slots come from group 0, B's from group 1, and the result path's
+    (the accumulators, the init and the epilogue's vectors) from the other groups, alternating. Consecutive chains'
+    C tiles are in different groups. A deck without groups keeps the old layout.
+  - A sub-block fits when each role fits its groups. A deck with fewer than three groups, or a role that needs more
+    slots than its groups have, is refused with the counts.
+  - On `kpu_dmm_1x1_l2b.json`, the single-tile gemm, refused before, now runs. No stream waits for another
+    stream's access on any generated rung, and l2acc takes 1911 clocks, down from 1944 (1896 on the 2R1W deck).
+    `test_cycle_l2_bank_groups` pins the numbers.
+
 - **The L2 in bank groups of two-port macros (Design B of `docs/plans/l2-bank-architecture.md`, steps 2 and 3).**
   - The deck's `cluster.compute_tile.l2.sram` `{macro: "1r1w", group, slot_groups}` builds the L2 from two-port
     banks, one read and one write a bank a clock, with each slot in one group of `group` banks. Slot s's row k is
