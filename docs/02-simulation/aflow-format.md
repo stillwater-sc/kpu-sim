@@ -148,6 +148,8 @@ and fixed-width (the u16s are not aligned), so a browser reads it with a `DataVi
       "l2": { "period_ps": 4000.0, "period": [4000, 1], "phase_ps": 0, "kpu_period": [1000, 1], "kpu_phase_ps": 0,
               "slots": 8, "rows_per_slot": 256, "banks": 4, "row_bytes": 64, "read_latency": 4,
               "read_ports": 2, "write_ports": 1, "movers": 4, "bank_skew": false },
+      // a grouped L2 (cycle/compute/l2.hpp's BANK GROUPS) adds its map, both or neither:
+      //   "group": 4, "slot_groups": [0, 0, 1, 1, 2, 2, 3, 3]   (banks a group; each slot's group)
       "bank_stats": [ { "bank": 0, "reads": 148, "writes": 148, "stalls": 0,
                         "waited": [0, 0, 0, 0, 0, 0, 0] } ],   // by client, the banks stream's order (below)
       "counts": { "rows": 32, "pes_frames": 109, "lanes_frames": 32, "edges": 1536, "words": 512, "fires": 1,
@@ -534,8 +536,9 @@ On a version-6 record it checks the banks (A20-A23):
 - **A20:** no bank serves more reads in an L2 clock than `read_ports`, nor more writes than `write_ports`.
 - **A21:** each access's stalls fit its wait, its last stall one of its clocks, and each bank's reads, writes and
   stalls by client sum to `bank_stats`: equal on a whole record, no more than them on one that stopped short.
-- **A22:** each access is a row of the L2, in its row's bank (`(slot · rows_per_slot + row [+ slot]) mod banks`), of a
-  client of its kind, and only a Move's write or a Writeback's read names a BlockMover port.
+- **A22:** each access is a row of the L2, in its row's bank (`(slot · rows_per_slot + row [+ slot]) mod banks`, or
+  with bank groups `slot_groups[slot] · group + row mod group`), of a client of its kind, and only a Move's write or a
+  Writeback's read names a BlockMover port.
 - **A23:** in the clock an access last waited, its bank's ports of its kind were all taken: a Streamer read's by
   Streamer reads only, a result write's by result writes only (they go first).
 

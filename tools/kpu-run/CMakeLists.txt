@@ -713,6 +713,30 @@ if(KPU_BUILD_TESTS)
             set_tests_properties(kpu_run_aflow_waits_${_b} aflow_check_waits_${_b} PROPERTIES
                                  LABELS "program;driver;cycle;dmm;aflow")
         endforeach()
+        # The L2's bank groups (docs/plans/l2-bank-architecture.md, Design B): the two-round rung on the 16-bank deck of
+        # two-port macros, A, B and C each in groups of their own. Its values are L-B's, and its record's accesses are
+        # each in its slot's group's bank (A22, from the manifest's group and slot_groups) within one read and one write
+        # a bank a clock (A20). A program whose A and B share a group is refused before it runs.
+        set(_run ${CMAKE_CURRENT_BINARY_DIR}/runs/aflow_l2_groups)
+        add_test(NAME kpu_run_aflow_l2_groups
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_32_t16_l2b2.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_l2b.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate$<SEMICOLON>--run-dir$<SEMICOLON>${_run}$<SEMICOLON>--aflow$<SEMICOLON>on
+                -DEXPECT_CODE=0 -DMUST_MATCH=every.tile.the.machine.left.*matches -DMUST_NOT_MATCH=TRUNCATED
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_l2_groups PROPERTIES FIXTURES_SETUP aflow_l2_groups)
+        add_test(NAME aflow_check_l2_groups
+            COMMAND ${CMAKE_COMMAND} -DCMD=${KPU_RUN_PYTHON3}
+                -DARGS=${CMAKE_SOURCE_DIR}/tools/trace/aflow_check.py$<SEMICOLON>${_run}/aflow$<SEMICOLON>--summary
+                -DEXPECT_CODE=0 -DMUST_MATCH=A20.A21.A22.*on.16.banks.*PASS
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(aflow_check_l2_groups PROPERTIES FIXTURES_REQUIRED aflow_l2_groups)
+        add_test(NAME kpu_run_l2_groups_refused
+            COMMAND ${CMAKE_COMMAND} -DCMD=$<TARGET_FILE:run>
+                -DARGS=--program$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/csp2/matmul_int8_4.csp$<SEMICOLON>--deploy$<SEMICOLON>${CMAKE_SOURCE_DIR}/tests/program/deploy/kpu_dmm_1x1_l2b.json$<SEMICOLON>--level$<SEMICOLON>cycle-accurate
+                -DEXPECT_CODE=0 -DMUST_MATCH=L-CA.*not.run.*both.in.bank.group.0
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/expect_exit.cmake)
+        set_tests_properties(kpu_run_aflow_l2_groups aflow_check_l2_groups kpu_run_l2_groups_refused PROPERTIES
+                             LABELS "program;driver;cycle;dmm;aflow")
         # Its refusals, each before anything runs: no run directory, a node off the mesh, a spec it does not read.
         foreach(_case "needs_run_dir|on|it.needs.--run-dir|0"
                       "node_off_the_mesh|node=1|node.1.is.not.in.the.program.s.1-node.mesh|1"

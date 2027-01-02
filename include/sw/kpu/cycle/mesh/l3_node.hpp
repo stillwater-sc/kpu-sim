@@ -175,6 +175,13 @@ struct NodeConfig {
         c.panel_lanes = c.l2.row_bytes / 4;     // fp32 words to a row
         c.l2.banks = k.compute_tile.l2.banks;
         c.l2.movers = 4;
+        // A deck built of two-port macros in bank groups (l2.hpp's BANK GROUPS): one read and one write a bank a clock,
+        // each slot in its group. Without it, the L2's default ports and the slot-major interleave.
+        if (const auto& m = k.compute_tile.l2.sram) {
+            c.l2.read_ports = c.l2.write_ports = 1;
+            c.l2.group = m->group;
+            c.l2.slot_groups.assign(m->slot_groups.begin(), m->slot_groups.end());
+        }
         if (d.mesh_noc) {
             c.link_queue = d.mesh_noc->link_queue_blocks;
             c.credit_queue = d.mesh_noc->credit_queue;

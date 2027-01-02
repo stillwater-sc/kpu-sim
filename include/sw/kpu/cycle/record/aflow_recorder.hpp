@@ -626,11 +626,18 @@ private:
             // picoseconds (A25), each as cycle::Domain::edge computes it, not from the rounded period_ps.
             const Domain& d = l.domain();
             const Domain& k = st.domain();
-            return {{"period_ps", d.period_ps()}, {"phase_ps", d.edge(0)}, {"slots", c.slots}, {"rows_per_slot", c.rows_per_slot},
-                    {"banks", c.banks}, {"row_bytes", c.row_bytes}, {"read_latency", c.read_latency},
-                    {"read_ports", c.read_ports}, {"write_ports", c.write_ports}, {"movers", c.movers},
-                    {"bank_skew", c.bank_skew}, {"period", {d.period_num(), d.period_den()}},
-                    {"kpu_period", {k.period_num(), k.period_den()}}, {"kpu_phase_ps", k.edge(0)}};
+            nlohmann::json j = {{"period_ps", d.period_ps()}, {"phase_ps", d.edge(0)}, {"slots", c.slots},
+                                {"rows_per_slot", c.rows_per_slot}, {"banks", c.banks}, {"row_bytes", c.row_bytes},
+                                {"read_latency", c.read_latency}, {"read_ports", c.read_ports},
+                                {"write_ports", c.write_ports}, {"movers", c.movers}, {"bank_skew", c.bank_skew},
+                                {"period", {d.period_num(), d.period_den()}},
+                                {"kpu_period", {k.period_num(), k.period_den()}}, {"kpu_phase_ps", k.edge(0)}};
+            // A grouped L2's map (l2.hpp's BANK GROUPS), only when it has one: an ungrouped record's bytes stay as they were.
+            if (c.group != 0) {
+                j["group"] = c.group;
+                j["slot_groups"] = c.slot_groups;
+            }
+            return j;
         }
         // The KPU clock an L2 clock's edge falls in: the cap and the u32 stop at KPU clocks, as every other stream's.
         [[nodiscard]] Cycle kpu_clock(Cycle l2_now) const {

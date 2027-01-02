@@ -90,15 +90,20 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
         r.reads_needed[s] = r.derivation.reads_per_clock(side);
         r.fill_needed[s] = r.derivation.fill_rows_per_clock(side);
     }
-    r.reads_provided = std::min(double(c.l2.banks) * c.l2.read_ports * per_l2, double(c.streamer_link) / turnover);
+    // With bank groups (l2.hpp's BANK GROUPS), Design B's rule: A's tiles in one group and B's in another, so the two
+    // sides are served by two groups' ports; without them, by every bank's.
+    // Two groups when the L2 has them: an L2 of one group has only its banks (CodeRabbit's local review).
+    const double serving = c.l2.group ? double(std::min(2 * c.l2.group, c.l2.banks)) : double(c.l2.banks);
+    r.reads_provided = std::min(serving * c.l2.read_ports * per_l2, double(c.streamer_link) / turnover);
     // rows the bus fills a mover clock (the KPU's, as the ports' rows here are an array clock's): a row's beats, or
     // (a row narrower than the bus, #993) one row, the mover's one L2 write a clock
     const double bus = std::min(1.0, double(c.mover_bytes) / c.l2.row_bytes);
-    const double ports = double(c.l2.banks) * c.l2.write_ports * per_l2;
+    const double ports = serving * c.l2.write_ports * per_l2;   // both fills', an operand's below
+    const double own = (c.l2.group ? double(c.l2.group) : double(c.l2.banks)) * c.l2.write_ports * per_l2;
     // The machine sizes the crossing for a row a clock (mover_crossing_entries, above), so it binds only a NodeConfig
     // built with a shallower one.
     const double crossing = double(c.mover_l2_link) / turnover;
-    r.fill_provided = std::min({bus, ports, crossing});
+    r.fill_provided = std::min({bus, own, crossing});
     r.writes_provided = ports;
     std::ostringstream lim;
     if (r.fill_provided == crossing)
@@ -110,7 +115,8 @@ inline ScheduleRates schedule_rates(const program::platform::DeviceSpecification
                     : "the mover's bus, " + std::to_string(c.mover_bytes) + " of a " + std::to_string(c.l2.row_bytes) +
                           "-byte row a clock");
     else
-        lim << "the L2's write ports, " << c.l2.banks << " banks x " << c.l2.write_ports << " a clock of its own";
+        lim << "the L2's write ports, " << (c.l2.group ? c.l2.group : c.l2.banks)
+            << (c.l2.group ? " banks of its group x " : " banks x ") << c.l2.write_ports << " a clock of its own";
     r.fill_limit = lim.str();
     const auto n = [](double x) {
         std::ostringstream s;

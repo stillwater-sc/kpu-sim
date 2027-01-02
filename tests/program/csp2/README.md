@@ -105,7 +105,27 @@ This measures today's model: 4 banks with 2 read ports and 1 write port each. Th
 Streamer's A and B rows never conflict, even though row k of each is in bank k mod 4. Such a bank is not a 250 MHz
 macro we would build. `docs/plans/l2-bank-architecture.md` designs the L2 from real macros: 16 single-port banks,
 or 8 two-port (1R1W) banks. There, a slot belongs to a bank group, and the operands and their fills are placed
-apart. Its rungs replace these numbers once it is implemented.
+apart.
+
+Design B is decided (2027-01-01) and its L2 is built: `kpu_dmm_1x1_l2b.json` has 16 two-port banks, one read and
+one write a bank a clock, in groups of 4. Slots 0-1 are group A, 2-3 group B, 4-5 group C0 and 6-7 group C1, so
+slot s's row k is in bank 4·(s / 2) + k mod 4. These rungs already put A in slots 0-1, B in 2-3 and C in 4-7.
+`test_cycle_l2_bank_groups` pins the numbers, and the values are L-B's on both decks:
+
+| program | KPU clocks, 4 x 2R1W | KPU clocks, 16 x 1R1W in groups | bank conflicts, 4 x 2R1W | bank conflicts, in groups |
+|---------|---------------------:|--------------------------------:|--------------------------|---------------------------|
+| 8x8x16 t4 | 1057 | 1065 | 9: mover writes 9 | 2: partial reads 2 |
+| 32 t16 l2b2 | 667 | 591 | 89: mover writes 87, writeback reads 2 | 4: writeback reads 4 |
+| k64 | 624 | 624 | 2: writeback reads 2 | 4: writeback reads 4 |
+| l2acc | 1896 | 1944 | 130: mover writes 90, result writes 20, partial reads 15, writeback reads 5 | 61: partial reads 40, result writes 16, writeback reads 5 |
+
+In groups, no Streamer read and no fill waits for a bank on any rung: the plan's bar for the operand path
+(§3.4). l2b2 is 76 clocks faster, because its two fills no longer share 4 write ports. The conflicts left are
+all on the result path. C's slots 4-5 are both in C0, so a merge's partial read, the Combiner's writes and a
+Writeback can meet in one group of one read port a bank. That is why l2acc is 48 clocks slower. Placing a merge's
+tiles in C0 and C1 alternately is the allocation's job (the plan's step 4). A program whose A and B share a group
+(the single-tile rungs put A in slot 0 and B in slot 1) is refused before it runs, because one group serves 1 of
+the 2 rows an array clock the two operands need.
 
 Everything else the generator makes, it now makes natively as csp 2, except LU. LU stays as these files until a
 native csp 2 LU generator (v0.11.0; decided 2026-12-06).

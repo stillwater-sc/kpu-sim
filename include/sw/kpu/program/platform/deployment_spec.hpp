@@ -289,7 +289,19 @@ struct DeviceSpecification {
             // step 1b): the row is the square array's side of its MAC's operands (#941, l2_row_bytes_of: the default
             // 64 x 64 int8 array's 64 bytes), and a slot holds a residency's tile sequence, lane m's vector v in row
             // v·D + m (cycle/compute/l2_program.hpp). The rows per slot are a capacity; the row's width is the array's.
-            struct L2 { Dim slots = 8; Dim banks = 4; Dim rows_per_slot = 64; Dim row_bytes = 64; } l2;
+            // `sram` (docs/plans/l2-bank-architecture.md, Design B, decided 2027-01-01): the L2 built from SRAM macros
+            // in bank groups. `macro` "1r1w", a two-port macro, one read and one write a bank a clock; `group` banks a
+            // group; `slot_groups` each slot's group, fixed hardware (the program chooses slots, not the map). Absent:
+            // the slot-major interleave over every bank, of 2 read ports and 1 write port a bank, as before.
+            struct L2 {
+                Dim slots = 8; Dim banks = 4; Dim rows_per_slot = 64; Dim row_bytes = 64;
+                struct Sram {
+                    std::string macro = "1r1w";
+                    Dim group = 4;
+                    std::vector<Dim> slot_groups;
+                };
+                std::optional<Sram> sram;
+            } l2;
             struct Streamers { Dim count = 1; double bytes_per_cycle = 256.0; } streamers;
             struct L1 { Dim vectors = 2; } l1;
             // `mac`: the PE array's multiply-accumulate, by its operands' number system: "int8" (int8 x int8
@@ -640,6 +652,24 @@ inline std::string cluster_problem(const DeviceSpecification& d) {
     if (t.l2_ports != 4) return "cluster.l3_tile.l2_ports is " + std::to_string(t.l2_ports) + "; the feeds a, b, x and the drain make 4";
     if (k.l2.slots == 0) return "cluster.compute_tile.l2.slots must be non-zero";
     if (k.l2.banks == 0 || !power_of_two(k.l2.banks)) return "cluster.compute_tile.l2.banks must be a power of two";
+    if (k.l2.sram) {   // a bank map the L2 can build (cycle/compute/l2.hpp's BANK GROUPS)
+        const auto& m = *k.l2.sram;
+        const std::string at = "cluster.compute_tile.l2.sram";
+        if (m.macro != "1r1w")
+            return at + ".macro '" + m.macro + "' must be 1r1w: the two-port macro (Design B); 1rw is not built";
+        if (m.group == 0 || k.l2.banks % m.group != 0)
+            return at + ".group (" + std::to_string(m.group) + ") must divide the " + std::to_string(k.l2.banks) + " banks";
+        if (k.l2.rows_per_slot % m.group != 0)
+            return at + ".group (" + std::to_string(m.group) + ") must divide a slot's " + std::to_string(k.l2.rows_per_slot) +
+                   " rows";
+        if (m.slot_groups.size() != k.l2.slots)
+            return at + ".slot_groups names " + std::to_string(m.slot_groups.size()) + " slots' groups, of " +
+                   std::to_string(k.l2.slots) + " slots";
+        for (std::size_t s = 0; s < m.slot_groups.size(); ++s)
+            if (m.slot_groups[s] >= k.l2.banks / m.group)
+                return at + ".slot_groups puts slot " + std::to_string(s) + " in group " + std::to_string(m.slot_groups[s]) +
+                       ", of " + std::to_string(k.l2.banks / m.group);
+    }
     if (k.streamers.count == 0) return "cluster.compute_tile.streamers.count must be non-zero";
     if (!finite_positive(k.streamers.bytes_per_cycle)) return std::string("cluster.compute_tile.streamers.bytes_per_cycle") + kFinitePos;
     if (k.l1.vectors == 0) return "cluster.compute_tile.l1.vectors must be non-zero";

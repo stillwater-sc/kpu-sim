@@ -1284,6 +1284,41 @@ class AflowCheckSelfTest(unittest.TestCase):
         self.b.banks[0]["row"] = self.b.node["l2"]["rows_per_slot"]
         self.fails("A22", also=("A21",))
 
+    # A grouped L2 (l2.hpp's BANK GROUPS): slot s's row k in bank slot_groups[s] * group + k mod group.
+    def group(self, size):
+        l2 = self.b.manifest["nodes"][0]["l2"]   # the manifest save() writes
+        self.assertFalse(l2["bank_skew"])
+        self.assertEqual(l2["rows_per_slot"] % l2["banks"], 0)   # so the interleave puts row k in bank k mod banks
+        l2["group"], l2["slot_groups"] = size, [0] * l2["slots"]
+
+    def test_a_grouped_map_reads_each_access_in_its_groups_bank(self):
+        # one group of every bank: row k in bank k mod banks, where the fixture's interleave put it
+        self.group(self.b.node["l2"]["banks"])
+        code, rep, err = run(self.b.save())
+        self.assertEqual(code, 0, err or rep["violations"][:5])
+
+    def test_an_access_off_its_groups_bank_fails_A22(self):
+        # groups of 2, every slot in group 0: rows 2 and 3 of each 4 belong in banks 0 and 1, not where they were
+        self.assertGreater(self.b.node["l2"]["banks"], 2)
+        self.group(2)
+        self.fails("A22", also=("A20", "A21"))   # what stays is the accesses of banks 0 and 1, past their ports
+
+    def test_a_group_map_that_does_not_say_exits_2(self):
+        banks, slots = self.b.node["l2"]["banks"], self.b.node["l2"]["slots"]
+        for edit in (lambda l2: l2.update(group=3 if banks % 3 else 5, slot_groups=[0] * slots),   # not dividing
+                     lambda l2: l2.update(group=1, slot_groups=[0] * (slots - 1)),               # a slot short
+                     lambda l2: l2.update(group=1, slot_groups=[banks] * slots),                 # past the groups
+                     lambda l2: l2.update(group=1, slot_groups=[0] * slots, bank_skew=True),     # both maps
+                     lambda l2: l2.update(slot_groups=[0] * slots),                              # no group size
+                     lambda l2: l2.update(group=1)):                                             # no slots' groups
+            with self.subTest(edit=edit):
+                m = json.loads(json.dumps(self.b.manifest))
+                edit(m["nodes"][0]["l2"])
+                (self.b.dir / "manifest.json").write_text(json.dumps(m))
+                code, _, err = run(self.b.dir)
+                self.assertEqual(code, 2, err)
+                self.assertIn("cannot read", err)
+
     def test_a_stall_the_counters_do_not_have_fails_A21(self):
         a = self.reads_on(0)[5]
         a["requested"] -= 1
